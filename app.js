@@ -354,17 +354,21 @@ async function pushOrderStage(o){
    The emailed code gates this UI and no data/JWT is fetched before it passes,
    but a stolen password could call the Data API directly. Enforce true MFA
    with Cloudflare Access in front of admin.kamakshihandlooms.com (README). */
-let idleTimer;
+let idleTimer,loginMsgTimer;
+function clearAuthFields(){
+ ['#name','#email','#password','#totp'].forEach(sel=>{const el=$(sel);if(el)el.value='';});
+ if(document.activeElement&&document.activeElement.blur)document.activeElement.blur();
+}
 function armIdle(){clearTimeout(idleTimer);idleTimer=setTimeout(()=>lock('Locked after idle timeout.'),(cfg.SESSION_IDLE_MINUTES||30)*60000)}
 ['click','keydown','touchstart'].forEach(ev=>addEventListener(ev,()=>{if(user||demo&&!$('#app').hidden)armIdle()},{passive:true}));
 async function lock(msg){
  if(!demo){try{await authFetch('/sign-out',{method:'POST',body:'{}'})}catch(e){}}
  user=null;sessionToken='';jwtCache={token:'',exp:0};otpPending=false;
  sessionStorage.removeItem('kamakshi-session');
- $('#app').hidden=true;$('#login').hidden=false;setAuthMode('signin',msg||'');
+ $('#app').hidden=true;$('#login').hidden=false;setAuthMode('signin',msg||'');clearAuthFields();
 }
-$('#lock-btn').onclick=()=>{audit('Signed out / locked');lock('Signed out.')}
-function enterApp(){ $('#login').hidden=true;$('#app').hidden=false;$('#boot').style.display='none';
+$('#lock-btn').onclick=()=>{audit('Signed out / locked');lock('')}
+function enterApp(){ clearAuthFields();$('#login').hidden=true;$('#app').hidden=false;$('#boot').style.display='none';
  $('#who').textContent=demo?'Demo mode (illustrative)':(user?.email||'');render();armIdle();syncFromNeon(); }
 function allowlisted(email){
  return !cfg.ADMIN_EMAIL||String(email||'').toLowerCase()===cfg.ADMIN_EMAIL.toLowerCase();
@@ -382,7 +386,7 @@ function setAuthMode(mode,msg){
  $('#name').required=mode==='signup';
  $('#password-wrap').hidden=mode==='verify';
  $('#password').required=mode!=='verify';
- $('#password').autocomplete=mode==='signup'?'new-password':'current-password';
+ $('#password').autocomplete='new-password';$('#email').autocomplete='off';$('#name').autocomplete='off';
  $('#totp-wrap').hidden=mode!=='verify';
  $('#email').readOnly=mode==='verify';
  $('#resend-btn').hidden=mode!=='verify';
@@ -394,7 +398,12 @@ function setAuthMode(mode,msg){
    mode==='verify'?'Enter the 6-digit verification code emailed to you.':
    'Secure sign-in: password + emailed code required.';
  $('#mode-banner').hidden=!$('#mode-banner').textContent.trim();
- if(msg!==undefined)$('#login-msg').textContent=msg;
+ if(msg!==undefined){
+  clearTimeout(loginMsgTimer);$('#login-msg').textContent=msg;
+  // Transient lock notices must not linger on the signed-out screen.
+  if(/^(Signed out\.|Locked after idle timeout\.)$/.test(msg))
+   loginMsgTimer=setTimeout(()=>{if($('#login-msg').textContent===msg)$('#login-msg').textContent='';},4000);
+ }
 }
 $('#auth-toggle').onclick=e=>{e.preventDefault();setAuthMode(authMode==='signin'?'signup':'signin','');};
 $('#resend-btn').onclick=async()=>{
@@ -467,11 +476,15 @@ $('#demo-btn').onclick=()=>{audit('Entered demo mode');enterApp();};
 
 /* ---------- boot ---------- */
 (async()=>{
+ clearAuthFields();
  $('#boot').style.display='none';$('#login').hidden=false;
  if(demo){$('#mode-banner').innerHTML='<b>Demo mode</b> — Neon not connected yet. Illustrative data only. See README to go live securely.';
    $('#mode-banner').hidden=false;$('#demo-btn').hidden=false;}
  else{
-   setAuthMode('signin','');
+   setAuthMode('signin','');clearAuthFields();
    // No silent auto-entry: every fresh page load repeats password + email code.
  }
+ // Defeat browser autofill / bfcache restore repopulating credentials.
+ setTimeout(()=>{if(!$('#login').hidden&&authMode==='signin'&&!otpPending)clearAuthFields();},300);
+ addEventListener('pageshow',()=>{if(!$('#login').hidden&&authMode==='signin'&&!otpPending)clearAuthFields();});
 })();
