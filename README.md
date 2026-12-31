@@ -177,3 +177,66 @@ lost, revoke sessions in Neon Console → Auth; the stored token then fails
 cd ~/workspace/kamakshi-admin && python3 -m http.server 8791
 # open http://localhost:8791 → Demo mode login screen → Enter demo
 ```
+
+## Weaver / society login
+
+Run `neon/weaver-login.sql` once in the Neon SQL Editor (after
+`neon/schema.sql`), then Data API → Refresh schema cache. It adds
+`partner_users` (login email → partner), `partner_payouts` (payout
+statements), `products.partner_id`, partner-scoped RLS, and the
+`partner_claim_login` / `partner_update_stock` RPCs.
+
+Invite flow: Admin → **Partners** → add partner → **Invite weaver login**
+with their email → copy the invite text and send it. The weaver creates an
+account at the portal with **exactly that email**, verifies the emailed
+code, and signs in (password + emailed code). Role routing sends the admin
+allowlist to the full portal and an invited partner to My Pieces / My
+Payments / My Profile only — own pieces, stock/availability/photo updates,
+own payout statements and order-wise settlements (T+7). No margins, fees,
+customer details or other partners. Disable the login in Partners to cut
+access. Link each product to its partner in the product form, and create
+payouts in Partners (manually or "Generate payouts from due orders").
+
+My Payments shows the full payment breakup per statement: gross piece
+value (partner's piece value, not customer sale price) minus only
+weaver-relevant deductions (return/RTO, damage/QC, advance adjusted, TDS)
+= net payable; paid so far; **balance due = net payable − paid so far**;
+due date (T+7); and the final payment amount/date/method/safe reference.
+Summary cards: Total earned, Paid, Balance due, Next final payment. Admin
+captures the breakup in Partners → Add/Edit payout, and records part or
+final payments with **Record payment** (paying the full balance records the
+final payment). In Neon, `net_payable`/`balance_due` are generated columns
+on `partner_payouts`, so the maths cannot drift; re-run
+`neon/weaver-login.sql` (idempotent) + Refresh schema cache to add them.
+
+## Reorder requests + weaver ops
+
+Re-run `neon/weaver-login.sql` (idempotent, section 8) + Refresh schema
+cache before deploying this portal update. It adds `reorder_requests`,
+`partner_announcements`, `dispatch_tasks`, `partner_returns`, product
+readiness columns (`in_weaving_qty`, `ready_on`), partner-scoped RLS and
+RPCs. No prices/margins in any ops table.
+
+- **Admin → Reorders**: low-stock auto-alert list (stock ≤ threshold, with
+  suggested qty, in-weaving/ready date, open-reorder status), Place reorder
+  per piece (qty, needed-by, priority, note; auto code `REQ-YYYY-####`),
+  bulk reorder for one partner, status/progress tracking, QC photo and
+  expected ready/dispatch dates from the weaver, **Mark received** (adds
+  qty to stock once, with stock adjustment + audit; live mode uses the
+  atomic `admin_receive_reorder` RPC), dispatch/QC tasks, returns-to-weaver
+  tracking, announcement board, payout due calendar and ops audit trail.
+  Place-reorder buttons also appear on low-stock Inventory rows; bulk
+  reorder also from Partners.
+- **Weaver → Reorder Requests** (badge = new requests): own requests only;
+  Accept/Decline, expected ready + dispatch dates, QC/dispatch photo
+  upload, status progress Requested → Accepted → Weaving → Ready →
+  Dispatched (Received is admin-only). Dispatch/QC tasks (per order) and
+  returns coming back to them are updated in the same tab. Notices from
+  admin show on My Pieces and Reorder Requests.
+- **Readiness**: weaver sets in-weaving qty + expected ready date per piece
+  in My Pieces; admin sees it in Inventory and the low-stock list.
+- **Payout due calendar**: Collections and Reorders group balance due by
+  due date (T+7) per partner/statement.
+- Weaver writes are RPC-only (`partner_update_reorder`,
+  `partner_update_dispatch`, `partner_update_return`, extended
+  `partner_update_stock`); direct table UPDATE is admin-only by RLS.

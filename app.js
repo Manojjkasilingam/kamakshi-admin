@@ -10,7 +10,7 @@
 const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
 const cfg=window.KAMAKSHI_CONFIG||{};
 const CONFIGURED=!!(cfg.NEON_AUTH_URL&&cfg.NEON_DATA_API_URL);
-let user=null, demo=!CONFIGURED, sessionToken='', refreshToken='', jwtCache={token:'',exp:0}, otpPending=false, lastActivity=0;
+let user=null, role='admin', currentPartnerId=null, currentPartner=null, previewingPartner=false, demo=!CONFIGURED, sessionToken='', refreshToken='', jwtCache={token:'',exp:0}, otpPending=false, lastActivity=0;
 const num=n=>{const v=Number(n);return Number.isFinite(v)?v:0};
 const INR=n=>'₹'+num(n).toLocaleString('en-IN',{maximumFractionDigits:0});
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -36,7 +36,7 @@ function skuTaken(sku,excludeId){
    uniqueness is validated before save. */
 const CODE_PREFIX={order:'ORD',quotation:'QT',proforma:'QT',invoice:'INV',credit:'CN',debit:'DN',
  challan:'DC',payout:'PAY',receipt:'RCPT',po:'PO',grn:'GRN',batch:'BATCH',return:'RET',rto:'RTO',
- expense:'EXP',settlement:'STL',weaver:'WVR'};
+ expense:'EXP',settlement:'STL',weaver:'WVR',reorder:'REQ',dispatch:'DSP',partner_return:'RTW',announcement:'NOTICE'};
 const DOC_KIND={'Quotation':'quotation','Proforma':'proforma','Tax Invoice':'invoice','Credit Note':'credit',
  'Debit Note':'debit','Delivery Challan':'challan','Weaver Payout Statement':'payout','Payment Receipt':'receipt'};
 function codeRecords(kind){
@@ -50,6 +50,11 @@ function codeRecords(kind){
   case 'expense':return (DB.expenses||[]).map(x=>x.no);
   case 'settlement':return (DB.settlements||[]).map(x=>x.ref);
   case 'weaver':return (DB.weavers||[]).map(x=>x.code);
+  case 'reorder':return (DB.reorder_requests||[]).map(x=>x.code);
+  case 'dispatch':return (DB.dispatch_tasks||[]).map(x=>x.code);
+  case 'partner_return':return (DB.partner_returns||[]).map(x=>x.code);
+  case 'announcement':return (DB.partner_announcements||[]).map(x=>x.code);
+  case 'payout':return [...inv.map(i=>i.no),...(DB.partner_payouts||[]).map(x=>x.statement_no)];
   case 'receipt':return [...inv.map(i=>i.no),...(DB.payments||[]).map(x=>x.ref)];
   default:return inv.map(i=>i.no); // all billing documents share one register
  }
@@ -100,7 +105,7 @@ const STAGES=['New','Confirmed','QC Photo Pending','Packed','Dispatched','In Tra
 
 /* ---------- clean accounts: NO demo numbers anywhere ---------- */
 const emptyDB=()=>({products:[],orders:[],payments:[],expenses:[],settlements:[],
- weavers:[],purchase_orders:[],grns:[],batches:[],invoices:[],returns:[],audit:[],stock_adjustments:[],
+ weavers:[],partner_users:[],partner_payouts:[],reorder_requests:[],partner_announcements:[],dispatch_tasks:[],partner_returns:[],purchase_orders:[],grns:[],batches:[],invoices:[],returns:[],audit:[],stock_adjustments:[],
  settings:{margin_pct:30,gst_rate:5,payout_days:7,low_stock:3}});
 const seed=emptyDB();
 let DB;
@@ -184,30 +189,224 @@ function productExportRows(){return DB.products.map(p=>{const{photo_url,image,..
  return{...rest,photo_url:/^https?:\/\//i.test(photo_url||image||'')?(photo_url||image):(photo_url||image?'uploaded picture (stored in portal)':'')}})}
 function recordStockAdjustment(p,delta,reason,location){
  const adj={id:'sa'+Date.now()+Math.random(),date:today(),sku:p.sku,product:p.name,delta,reason:reason||'Manual adjustment',
-  location:location||p.weaver||'',stock_after:p.stock};
+  location:location||p.weaver||'',stock_after:p.stock,actor:user?.email||(demo?'demo':''),
+  partner_id:p.partner_id||partnerIdForProduct(p)};
  DB.stock_adjustments=DB.stock_adjustments||[];DB.stock_adjustments.unshift(adj);
  audit(`Stock ${delta>0?'+':''}${delta} ${p.sku} — ${adj.reason}${adj.location?' @ '+adj.location:''}`);
  pushStockAdjustment(p,adj);return adj;
 }
 async function pushStockAdjustment(p,adj){
- if(demo)return;
+ if(demo||role==='weaver')return; // weaver writes go through partner_update_stock RPC
  try{await dataFetch('/stock_adjustments',{method:'POST',body:JSON.stringify({
   product_id:/^[0-9a-f-]{36}$/i.test(p.id||'')?p.id:null,delta:adj.delta,
+  partner_id:/^[0-9a-f-]{36}$/i.test(adj.partner_id||'')?adj.partner_id:null,actor_email:adj.actor||null,
   reason:`${adj.sku} · ${adj.reason}${adj.location?' @ '+adj.location:''}`})});}
  catch(err){console.warn('Neon stock adjustment sync failed',err);}
 }
 
+/* ---------- roles: admin (allowlist) vs weaver (partner_users) ----------
+   UI scoping mirrors Neon RLS: a weaver only ever sees rows whose
+   partner_id is their own (legacy rows match by partner name). No margins,
+   fees, customer details or other partners in the weaver view. */
+const isUuid=v=>/^[0-9a-f-]{36}$/i.test(v||'');
+function partnerById(id){return (DB.weavers||[]).find(w=>String(w.id)===String(id))||null}
+function partnerIdForProduct(p){
+ if(!p)return null; if(p.partner_id)return p.partner_id;
+ const w=(DB.weavers||[]).find(x=>String(x.name||'').trim().toLowerCase()===String(p.weaver||'').trim().toLowerCase());
+ return w?w.id:null;}
+function productBelongsTo(p,partnerId){
+ if(!p||!partnerId)return false;
+ if(String(partnerIdForProduct(p))===String(partnerId))return true;
+ const w=partnerById(partnerId);
+ return !!(w&&String(p.weaver||'').trim().toLowerCase()===String(w.name||'').trim().toLowerCase());}
+function myProducts(){return role==='weaver'?DB.products.filter(p=>productBelongsTo(p,currentPartnerId)):DB.products}
+function payoutStatusForOrder(o){
+ if(o.stage==='Completed')return 'Paid';
+ if(['Payout Due','Delivered','Return Window'].includes(o.stage))return 'Due';
+ if(['Cancelled','RTO','Return'].includes(o.stage))return 'On hold';
+ return 'Upcoming';}
+/* Payment breakup (weaver-safe): gross piece value minus ONLY weaver-relevant
+   deductions (return/RTO, damage/QC, advance adjusted, TDS) = net payable.
+   Platform margin/fees/customer price never appear here.
+   balance due = net payable - paid so far. Legacy rows (amount only) are
+   normalised: gross = amount, no deductions, Paid rows count as fully paid. */
+const PAYMENT_METHODS=['Bank transfer','UPI','Cash','Cheque','Other'];
+function payoutBreakup(x){
+ const ded={return_rto:num(x.deduction_return_rto),damage_qc:num(x.deduction_damage_qc),
+  advance:num(x.deduction_advance),tds:num(x.deduction_tds)};
+ const totalDeductions=ded.return_rto+ded.damage_qc+ded.advance+ded.tds;
+ const gross=(x.gross_amount===null||x.gross_amount===undefined||x.gross_amount==='')
+  ?num(x.amount)+totalDeductions:num(x.gross_amount);
+ const net=Math.max(gross-totalDeductions,0);
+ const paid=(x.paid_amount===null||x.paid_amount===undefined||x.paid_amount==='')
+  ?(x.status==='Paid'?net:0):num(x.paid_amount);
+ const balance=Math.max(net-paid,0);
+ const fullyPaid=net>0&&balance<=0&&paid>0;
+ const status=fullyPaid?'Paid':(paid>0&&balance>0&&!['On hold','Upcoming'].includes(x.status)?'Partially paid':(x.status||'Due'));
+ return{gross,...ded,totalDeductions,net,paid,balance,fullyPaid,status,
+  finalAmount:num(x.final_payment_amount)||(fullyPaid?paid:0),
+  finalOn:x.final_payment_on||(fullyPaid?(x.paid_on||''):''),
+  finalMethod:x.final_payment_method||'',
+  finalReference:x.final_payment_reference||x.reference||'',
+  lastAmount:num(x.last_payment_amount),lastOn:x.last_payment_on||'',
+  lastMethod:x.last_payment_method||'',lastReference:x.last_payment_reference||''};}
+function applyBreakup(row){
+ const b=payoutBreakup(row);
+ row.gross_amount=b.gross;row.amount=b.net;row.paid_amount=b.paid;
+ row.net_payable=b.net;row.balance_due=b.balance;row.status=b.status;
+ if(b.fullyPaid){row.final_payment_amount=b.finalAmount||b.paid;
+  row.final_payment_on=b.finalOn||row.paid_on||today();
+  row.paid_on=row.final_payment_on;
+  row.reference=row.final_payment_reference||row.reference||'';}
+ return row;}
+function breakupLines(x){
+ const b=payoutBreakup(x);
+ const line=(label,val,strong)=>`<div class="bk-line${strong?' bk-strong':''}"><span>${label}</span><span>${val}</span></div>`;
+ const dedLine=(label,val)=>val>0?line(label,'− '+INR(val)):'';
+ return `<div class="breakup">
+  ${line('Gross piece value',INR(b.gross))}
+  ${dedLine('Less: Return / RTO',b.return_rto)}
+  ${dedLine('Less: Damage / QC',b.damage_qc)}
+  ${dedLine('Less: Advance adjusted',b.advance)}
+  ${dedLine('Less: TDS',b.tds)}
+  ${b.totalDeductions>0?line('Total deductions','− '+INR(b.totalDeductions)):line('Deductions','Nil')}
+  ${line('Net payable to you',INR(b.net),true)}
+  ${line('Paid so far',INR(b.paid))}
+  ${line('Balance due',INR(b.balance),true)}
+  ${line('Due date (T+'+DB.settings.payout_days+')',esc(x.due_on||'after delivery + return window'))}
+  ${b.fullyPaid
+    ?line('Final payment',INR(b.finalAmount)+(b.finalOn?' · '+esc(b.finalOn):'')+(b.finalMethod?' · '+esc(b.finalMethod):'')+(b.finalReference?' · Ref '+esc(b.finalReference):''),true)
+    :line('Final payment due',INR(b.balance)+(x.due_on?' · by '+esc(x.due_on):''),true)}
+  ${!b.fullyPaid&&b.lastAmount>0?line('Last payment received',INR(b.lastAmount)+(b.lastOn?' · '+esc(b.lastOn):'')+(b.lastMethod?' · '+esc(b.lastMethod):'')+(b.lastReference?' · Ref '+esc(b.lastReference):'')):''}
+ </div>`;}
+function myPayouts(){
+ // Stored payout statements first; locally-derived order rows only fill gaps
+ // (demo / before admin generates statements). Amount = partner's own amount.
+ const stored=(DB.partner_payouts||[]).filter(x=>String(x.partner_id)===String(currentPartnerId));
+ const covered=new Set(stored.map(x=>x.order_no).filter(Boolean));
+ const derived=DB.orders.filter(o=>!covered.has(o.no)).filter(o=>{
+   const prod=DB.products.find(p=>p.name===o.product||p.sku===o.sku);
+   return prod&&productBelongsTo(prod,currentPartnerId);})
+  .map(o=>{const prod=DB.products.find(p=>p.name===o.product||p.sku===o.sku);
+   return{id:'derived-'+o.no,partner_id:currentPartnerId,statement_no:'',order_no:o.no,
+    sku:prod?.sku||'',piece_name:o.product||prod?.name||'',qty:o.qty||1,amount:num(o.weaver_cost),gross_amount:num(o.weaver_cost),paid_amount:o.stage==='Completed'?num(o.weaver_cost):0,
+    due_on:'',paid_on:o.stage==='Completed'?o.date:'',status:payoutStatusForOrder(o),derived:true};});
+ return [...stored,...derived];}
+function mySettlements(){
+ const myOrders=new Set(myPayouts().map(x=>x.order_no).filter(Boolean));
+ return (DB.settlements||[]).filter(x=>String(x.partner_id||'')===String(currentPartnerId)||myOrders.has(x.order||x.order_no));}
+function partnerLoginFor(partnerId){return (DB.partner_users||[]).find(x=>String(x.partner_id)===String(partnerId))||null}
+
+/* ---------- reorder requests (admin -> weaver) ----------
+   Admin places a reorder for a low-stock piece; it reflects in that
+   weaver's login (own requests only, RLS-scoped). Weaver accepts/declines,
+   gives an expected ready date and progresses the status. Admin marks
+   Received, which adds the quantity to stock with an adjustment record.
+   No prices/margins anywhere in a reorder request. */
+const REORDER_STATUSES=['Requested','Accepted','Weaving','Ready','Dispatched','Received','Cancelled'];
+const REORDER_PRIORITIES=['Normal','High','Urgent'];
+const REORDER_OPEN=['Requested','Accepted','Weaving','Ready','Dispatched'];
+function lowStockProducts(){return DB.products.filter(p=>num(p.stock)<=DB.settings.low_stock)}
+function reorderProduct(r){return DB.products.find(p=>String(p.id)===String(r.product_id)||(r.sku&&String(p.sku).toLowerCase()===String(r.sku).toLowerCase()))||null}
+function openReorderFor(productId){return (DB.reorder_requests||[]).find(r=>String(r.product_id)===String(productId)&&REORDER_OPEN.includes(r.status))||null}
+function myReorders(){return (DB.reorder_requests||[]).filter(r=>String(r.partner_id)===String(currentPartnerId))}
+function reorderBadgeCount(){
+ if(role==='weaver')return myReorders().filter(r=>r.status==='Requested').length;
+ return (DB.reorder_requests||[]).filter(r=>r.status==='Requested').length;}
+function reorderTag(status){
+ const cls=status==='Received'?'ok':status==='Cancelled'?'bad':['Requested','Dispatched'].includes(status)?'warn':'';
+ return `<span class="tag ${cls}">${esc(status)}</span>`}
+function reorderProgress(r){
+ if(r.status==='Cancelled')return `<div class="reorder-progress"><span class="rp-step rp-cancelled">Cancelled${r.response_note?' — '+esc(r.response_note):''}</span></div>`;
+ const steps=REORDER_STATUSES.slice(0,6), idx=steps.indexOf(r.status);
+ return `<div class="reorder-progress" aria-label="Progress: ${esc(r.status)}">${steps.map((st,i)=>
+  `<span class="rp-step${i<idx?' rp-done':i===idx?' rp-now':''}">${st}</span>`).join('<span class="rp-arrow">→</span>')}</div>`}
+function createReorder({product,partner_id,qty,needed_by,note,priority}){
+ const code=nextCode('reorder');bumpCounter(code);
+ const row={id:'req'+Date.now()+Math.random(),code,partner_id,
+  product_id:product?product.id:null,sku:product?product.sku:'',piece_name:product?product.name:'',
+  qty:Math.max(1,Math.trunc(Number(qty)||1)),needed_by:needed_by||'',priority:priority||'Normal',
+  note:String(note||'').trim(),status:'Requested',expected_ready_on:'',response_note:'',
+  qc_photo_url:'',expected_dispatch_on:'',requested_by:user?.email||(demo?'demo':''),requested_on:today(),
+  accepted_on:'',dispatched_on:'',received_on:'',cancelled_on:''};
+ DB.reorder_requests=DB.reorder_requests||[];DB.reorder_requests.unshift(row);
+ audit('Reorder '+code+' placed: '+row.qty+' × '+(row.piece_name||row.sku)+' -> '+(partnerById(partner_id)?.name||partner_id));
+ saveDB();pushReorder(row);return row;}
+function updateReorderStatus(r,status,expectedReady,responseNote,opts={}){
+ if(!r||!REORDER_STATUSES.includes(status))return false;
+ r.status=status;
+ if(opts.expected_dispatch_on)r.expected_dispatch_on=opts.expected_dispatch_on;
+ if(opts.qc_photo_url)r.qc_photo_url=opts.qc_photo_url;
+ if(expectedReady!==undefined&&expectedReady!==null&&expectedReady!=='')r.expected_ready_on=expectedReady;
+ if(responseNote!==undefined&&responseNote!==null&&String(responseNote).trim()!=='')r.response_note=String(responseNote).trim();
+ if(status==='Accepted'&&!r.accepted_on)r.accepted_on=today();
+ if(status==='Dispatched'&&!r.dispatched_on)r.dispatched_on=today();
+ if(status==='Cancelled'&&!r.cancelled_on)r.cancelled_on=today();
+ audit('Reorder '+r.code+' -> '+status+(r.expected_ready_on?' · ready by '+r.expected_ready_on:''));
+ saveDB();pushReorder(r);return true;}
+function markReorderReceived(r){
+ if(!r||r.status==='Received')return false; // never add stock twice
+ const p=reorderProduct(r);
+ r.status='Received';r.received_on=today();
+ if(p){p.stock=num(p.stock)+num(r.qty);
+  if(!demo&&isUuid(r.id)){
+   // admin_receive_reorder RPC adds stock + adjustment in Neon atomically;
+   // local record only here so stock is never added twice.
+   DB.stock_adjustments=DB.stock_adjustments||[];
+   DB.stock_adjustments.unshift({id:'sa'+Date.now(),date:today(),sku:p.sku,product:p.name,delta:num(r.qty),
+    reason:'Reorder received '+r.code,location:partnerById(r.partner_id)?.name||p.weaver,stock_after:p.stock,
+    actor:user?.email||'',partner_id:r.partner_id});
+  }else{
+   recordStockAdjustment(p,num(r.qty),'Reorder received '+r.code,partnerById(r.partner_id)?.name||p.weaver);
+   pushProduct(p);}}
+ audit('Reorder '+r.code+' received: +'+r.qty+' '+(r.piece_name||r.sku));
+ saveDB();pushReorder(r);return true;}
+
+/* ---------- practical ops helpers ---------- */
+const DISPATCH_STATUSES=['QC pending','QC photo uploaded','Ready to dispatch','Dispatched','Cancelled'];
+const PARTNER_RETURN_STATUSES=['Sent back','In transit','Received by weaver','QC checked','Closed','Cancelled'];
+function suggestedReorderQty(p){return Math.max(10,(DB.settings.low_stock*3)-num(p.stock))}
+function myAnnouncements(){const rows=(DB.partner_announcements||[]).filter(a=>a.active!==false&&(!a.expires_on||a.expires_on>=today()));
+ return role==='weaver'?rows.filter(a=>!a.partner_id||String(a.partner_id)===String(currentPartnerId)):rows}
+function myDispatchTasks(){return (DB.dispatch_tasks||[]).filter(x=>String(x.partner_id)===String(currentPartnerId))}
+function myPartnerReturns(){return (DB.partner_returns||[]).filter(x=>String(x.partner_id)===String(currentPartnerId))}
+function payoutDueCalendar(){
+ const groups={};
+ (DB.partner_payouts||[]).forEach(x=>{const b=payoutBreakup(x);if(b.balance<=0)return;
+  const d=x.due_on||'Date to confirm';groups[d]=groups[d]||{due_on:d,total:0,rows:[]};
+  groups[d].total+=b.balance;groups[d].rows.push({x,b});});
+ return Object.values(groups).sort((a,b)=>String(a.due_on).localeCompare(String(b.due_on)));}
+function opsAuditRows(){return (DB.audit||[]).filter(a=>/reorder|dispatch|announcement|notice|return to weaver|readiness|QC/i.test(a.action||'')).slice(0,30)}
+function announcementBoardHtml(){
+ const rows=myAnnouncements();if(!rows.length)return '';
+ return `<h3>Notice board</h3><div class="grid2">${rows.map(a=>`<div class="card notice-card">
+  <span class="tag ${a.priority==='Urgent'?'bad':a.priority==='High'?'warn':'ok'}">${esc(a.priority||'Normal')}</span>
+  <b style="font-size:1.05rem">${esc(a.title)}</b><p>${esc(a.body)}</p>
+  <small class="muted">${esc(a.code||'')} · ${esc((a.created_at||a.date||'').slice(0,10))}${a.expires_on?' · until '+esc(a.expires_on):''}${role!=='weaver'&&a.partner_id?' · '+esc(partnerById(a.partner_id)?.name||''):role!=='weaver'?' · All weavers':''}</small>
+  ${role!=='weaver'?`<br><button class="small" data-deactivate-notice="${esc(a.id)}">Deactivate</button>`:''}
+ </div>`).join('')}</div>`;}
+function qcPhotoHtml(url,label='QC / dispatch photo'){
+ return url?`<div class="qc-photo"><img src="${esc(url)}" alt="${esc(label)}"><small>${esc(label)}</small></div>`:'<span class="muted">No QC photo yet</span>'}
+
 /* ---------- modules ---------- */
-const TABS=['Dashboard','Products','Inventory','Order Pipeline','Orders','Sales Ledger','Sales Report','Collections','Accounting','Invoices','Reconcile','Weaver Ledger','GST & Returns','Audit Log','Security'];
+const ADMIN_TABS=['Dashboard','Products','Inventory','Reorders','Order Pipeline','Orders','Sales Ledger','Sales Report','Collections','Accounting','Invoices','Reconcile','Partners','Weaver Ledger','GST & Returns','Audit Log','Security'];
+const WEAVER_TABS=['My Pieces','Reorder Requests','My Payments','My Profile'];
+const TABS=ADMIN_TABS;
 let tab='Dashboard';
-function renderTabs(){$('#tabs').innerHTML=TABS.map(t=>`<button data-tab="${t}" class="${t===tab?'active':''}">${t}</button>`).join('');
+function visibleTabs(){return role==='weaver'?WEAVER_TABS:ADMIN_TABS}
+function renderTabs(){const tabs=visibleTabs();if(!tabs.includes(tab))tab=tabs[0];
+ $('#tabs').innerHTML=tabs.map(t=>{const badge=(t==='Reorder Requests'||t==='Reorders')&&reorderBadgeCount()>0
+   ?` <span class="tab-badge" aria-label="${reorderBadgeCount()} new">${reorderBadgeCount()}</span>`:'';
+  return `<button data-tab="${t}" class="${t===tab?'active':''}">${t}${badge}</button>`}).join('');
  $$('#tabs button').forEach(b=>b.onclick=()=>{tab=b.dataset.tab;render()});}
 function exceptions(){
  const ex=[];
  DB.orders.filter(o=>o.stage==='NDR').forEach(o=>ex.push(['NDR — call customer',o.no]));
  DB.orders.filter(o=>['New','QC Photo Pending'].includes(o.stage)).forEach(o=>ex.push(['Dispatch SLA at risk',o.no+' · '+o.stage]));
  DB.orders.filter(o=>o.stage==='Payout Due').forEach(o=>ex.push(['Weaver payout due (T+7)',o.no]));
- DB.products.filter(p=>p.stock<=DB.settings.low_stock).forEach(p=>ex.push(['Low stock',p.name+' · '+p.stock+' left']));
+ DB.products.filter(p=>p.stock<=DB.settings.low_stock).forEach(p=>ex.push(['Low stock',p.name+' · '+p.stock+' left'+(openReorderFor(p.id)?' · reorder '+openReorderFor(p.id).code+' open':' · place reorder in Reorders')]));
+ (DB.reorder_requests||[]).filter(r=>REORDER_OPEN.includes(r.status)&&r.needed_by&&r.needed_by<today())
+  .forEach(r=>ex.push(['Reorder overdue',r.code+' · '+r.piece_name+' · needed '+r.needed_by+' · '+r.status]));
  DB.settlements.filter(s=>s.status!=='Matched').forEach(s=>ex.push(['Unmatched settlement',s.order]));
  return ex;
 }
@@ -252,7 +451,12 @@ function productForm(p={}){
  <label>SKU<input name="sku" id="pf-sku" value="${esc(startSku)}" required autocomplete="off" spellcheck="false">
  <small class="hint">Auto-generated product code — e.g. KH-SM-001 (Kamakshi Handlooms · Single Mundu · piece 1). Codes: SM Single Mundu, DM Double Mundu, KB Kara Border, TK Tissue Kasavu, NG Negamam, KK Kovai Kora. You can edit it, but every SKU must be unique.</small>
  <small class="field-error" id="pf-sku-error" role="alert" hidden></small></label>
- ${[['name','Name'],['price','Price ₹'],['compare_price','Compare price ₹'],['colour','Colour'],['border','Border'],['fabric','Fabric'],['weaver','Weaver / Society'],['origin','Origin village'],['stock','Stock qty']].map(([k,l])=>`<label>${l}<input name="${k}" value="${esc(p[k]??'')}" ${['price','compare_price','stock'].includes(k)?'type="number"':''} required></label>`).join('')}
+ ${[['name','Name'],['price','Price ₹'],['compare_price','Compare price ₹'],['colour','Colour'],['border','Border'],['fabric','Fabric'],['origin','Origin village'],['stock','Stock qty']].map(([k,l])=>`<label>${l}<input name="${k}" value="${esc(p[k]??'')}" ${['price','compare_price','stock'].includes(k)?'type="number"':''} required></label>`).join('')}
+ <label>Weaver / Society partner<select name="partner_id" id="pf-partner">
+  <option value="">— not linked yet —</option>
+  ${(DB.weavers||[]).map(w=>`<option value="${esc(w.id)}" ${String(partnerIdForProduct(p)||'')===String(w.id)?'selected':''}>${esc(w.name)}${w.code?' ('+esc(w.code)+')':''}</option>`).join('')}
+ </select><small class="hint">Linking the partner lets that weaver see this piece and update its stock in their login. Add partners in the Partners module.</small></label>
+ <input type="hidden" name="weaver" id="pf-weaver-name" value="${esc(p.weaver||'')}">
  <label>Occasion court<select name="court">${COURTS.map(c=>`<option ${p.court===c?'selected':''}>${c}</option>`).join('')}</select></label>
  <label>Weave<select name="weave" id="pf-weave">${WEAVES.map(c=>`<option ${startWeave===c?'selected':''}>${c}</option>`).join('')}</select></label>
  <label>Zari (honest label)<select name="zari">${['Real zari (certified)','Tested zari','Imitation zari (labelled)','No zari'].map(c=>`<option ${p.zari===c?'selected':''}>${c}</option>`).join('')}</select></label>
@@ -317,6 +521,8 @@ function productForm(p={}){
   ['price','compare_price','stock'].forEach(k=>d[k]=Number(d[k]));
   ['featured_finest','featured_rail','featured_court'].forEach(k=>d[k]=f.has(k));
   d.photo_url=uploadedImage||String(d.photo_url||'').trim();delete d.image;
+  const partner=partnerById(d.partner_id);d.weaver=partner?partner.name:(d.weaver||'');
+  if(!d.partner_id)d.partner_id=null;
   if(p.id)Object.assign(p,d);else DB.products.unshift({id:'p'+Date.now(),reserved:0,sold:0,gi:'Pending verification',handloom_mark:'Pending',...d});
   audit((p.id?'Edited':'Added')+' product '+d.name);saveDB();pushProduct(p.id?p:DB.products[0]);$('#modal').hidden=true;render();};
 }
@@ -327,10 +533,10 @@ function viewInventory(){
  <button class="small" id="exp-inventory">Export CSV</button>
  <label class="small">Import CSV <input type="file" id="imp-inventory" accept=".csv" style="width:auto"></label></div>
  <p class="small muted">Import CSV columns: sku, stock (updates stock for matching SKUs; new SKUs are added as draft products with name/price if supplied).</p>
- ${table(['Picture','SKU','Piece','Stock','Reserved','Available','Sold','Held by','Alert','Adjust'],
- DB.products.map(p=>`<tr><td>${thumbHtml(p)}</td><td>${esc(p.sku)}</td><td>${esc(p.name)}</td><td>${p.stock}</td><td>${p.reserved||0}</td><td><b>${p.stock-(p.reserved||0)}</b></td><td>${p.sold||0}</td><td>${esc(p.weaver)}</td>
+ ${table(['Picture','SKU','Piece','Stock','Reserved','Available','Sold','In weaving','Ready date','Held by','Alert','Adjust'],
+ DB.products.map(p=>`<tr><td>${thumbHtml(p)}</td><td>${esc(p.sku)}</td><td>${esc(p.name)}</td><td>${p.stock}</td><td>${p.reserved||0}</td><td><b>${p.stock-(p.reserved||0)}</b></td><td>${p.sold||0}</td><td>${num(p.in_weaving_qty)}</td><td>${esc(p.ready_on||'—')}</td><td>${esc(p.weaver)}</td>
  <td>${p.stock<=DB.settings.low_stock?'<span class="tag bad">Low stock</span>':'<span class="tag ok">OK</span>'}</td>
- <td><button class="small" data-adj="${p.id}:1">+1</button> <button class="small" data-adj="${p.id}:-1">−1</button></td></tr>`),'No products yet — add your first piece')}
+ <td><button class="small" data-adj="${p.id}:1">+1</button> <button class="small" data-adj="${p.id}:-1">−1</button>${p.stock<=DB.settings.low_stock?` <button class="small" data-reorder="${esc(p.id)}">Place reorder</button>`:''}</td></tr>`),'No products yet — add your first piece')}
  <h3>Recent stock adjustments</h3>
  ${table(['Date','SKU','Piece','Change','Reason','Partner location','Stock after'],
  (DB.stock_adjustments||[]).slice(0,20).map(a=>`<tr><td>${esc(a.date)}</td><td>${esc(a.sku)}</td><td>${esc(a.product)}</td><td>${a.delta>0?'+':''}${a.delta}</td><td>${esc(a.reason)}</td><td>${esc(a.location)}</td><td>${a.stock_after}</td></tr>`),
@@ -375,7 +581,7 @@ function orderModal(o){
 function viewOrders(){
  return `<h2>Orders</h2><div class="toolbar"><button class="small" id="add-order">+ Add order</button><button class="small" id="exp-orders">Export CSV</button></div>
  ${table(['Order','Date','Customer','Channel','Piece','Net','Payment','Stage','AWB',''],
- DB.orders.map(o=>`<tr><td>${esc(o.no)}</td><td>${esc(o.date)}</td><td>${esc(o.customer)}</td><td>${esc(o.channel)}</td><td>${esc(o.product)} ×${o.qty}</td><td>${INR(orderMath(o).net)}</td><td>${esc(o.payment)}/${esc(o.payment_status)}</td><td>${esc(o.stage)}</td><td>${esc(o.awb||'—')}</td><td><button class="small" data-order="${o.id}">Open</button></td></tr>`),'No orders yet.')}`;
+ DB.orders.map(o=>`<tr><td>${esc(o.no)}</td><td>${esc(o.date)}</td><td>${esc(o.customer)}</td><td>${esc(o.channel)}</td><td>${esc(o.product)} ×${o.qty}</td><td>${INR(orderMath(o).net)}</td><td>${esc(o.payment)}/${esc(o.payment_status)}</td><td>${esc(o.stage)}</td><td>${esc(o.awb||'—')}</td><td><button class="small" data-order="${o.id}">Open</button> <button class="small" data-dispatch-order="${o.id}">QC / dispatch task</button></td></tr>`),'No orders yet.')}`;
 }
 function viewLedger(){
  const rows=DB.orders.map(o=>{const m=orderMath(o);return{o,m}});
@@ -405,6 +611,11 @@ function viewCollections(){
  <div class="card">Pending<b>${INR(DB.orders.filter(o=>o.payment_status!=='Paid').reduce((t,o)=>t+orderMath(o).net,0))}</b></div>
  <div class="card">Payouts in window<b>${INR(sum(due,o=>o.weaver_cost))}</b>${due.length} orders</div></div>
  <h3>Payments</h3><div class="toolbar"><button class="small" id="add-payment">+ Record payment</button></div>${table(['Receipt','Order','Amount','Method','Date','Status'],DB.payments.map(p=>`<tr><td>${esc(p.ref||'—')}</td><td>${esc(p.order)}</td><td>${INR(p.amount)}</td><td>${esc(p.method)}</td><td>${esc(p.date)}</td><td>${esc(p.status)}</td></tr>`),'No payments received yet.')}
+ <h3>Payout due calendar</h3>
+ ${table(['Due date','Partner','Statement','Piece','Balance due','Status'],
+  payoutDueCalendar().flatMap(g=>g.rows.map(({x,b})=>`<tr><td><b>${esc(g.due_on)}</b></td><td>${esc(partnerById(x.partner_id)?.name||'')}</td><td>${esc(x.statement_no||'—')}</td><td>${esc(x.piece_name||x.sku||'')}</td><td><b>${INR(b.balance)}</b></td><td>${esc(b.status)}</td></tr>`)),
+  'No payout balances due.')}
+ <p><b>Total balance due:</b> ${INR(sum(payoutDueCalendar(),g=>g.total))}</p>
  <h3>Payout queue</h3>${table(['Order','Stage','Weaver payout'],due.map(o=>`<tr><td>${esc(o.no)}</td><td>${esc(o.stage)}</td><td>${INR(o.weaver_cost)}</td></tr>`),'No payouts due.')}`;
 }
 function viewAccounting(){
@@ -487,9 +698,11 @@ function viewSecurity(){
  return `<h2>Security</h2><div class="grid2">
  <div class="card"><b style="font-size:1.1rem">How this portal is protected</b><ul>
  <li>Email + password + <b>emailed one-time code</b> step-up (Neon Managed Auth TOTP MFA is roadmap-only; add Cloudflare Access in front for enforced MFA until it ships)</li>
- <li><b>Single-admin allowlist</b> — only your email can pass RLS</li>
+ <li><b>Admin allowlist + partner logins</b> — admin sees everything; an invited weaver (partner_users) sees only their own pieces, stock and payouts</li>
  <li><b>Row Level Security</b> on every table; public/anon reads <i>only</i> published products</li>
- <li>Orders, ledger, margins, payouts: admin-only, never public</li>
+ <li>Orders, ledger, margins, fees: admin-only, never public and never shown to weavers</li>
+ <li>Weaver stock writes go through a checked RPC (stock / availability / photo only) with audit trail</li>
+ <li>Reorder requests are partner-scoped: a weaver sees/responds only to their own; status updates go through a checked RPC, and only admin can mark Received (adds stock)</li>
  <li>No secrets in code — public Neon Auth/Data API URLs only; connection string &amp; database password never in browser</li>
  <li>Separate Neon project (isolated from FitBuddies/Ashvions)</li>
  <li>noindex/nofollow + robots disallow; unlinked subdomain</li>
@@ -497,9 +710,579 @@ function viewSecurity(){
  <div class="card"><b style="font-size:1.1rem">Current mode</b><p>${demo?'<span class="tag warn">DEMO</span> config.js is empty, so empty demo data only, stored in this browser. Follow README to connect Neon and go live securely.':'<span class="tag ok">LIVE</span> Connected to Neon with RLS. Signed in as '+esc(user?.email||'')}</p>
  <p class="small muted">Backups: Neon free tier has up to 6-hour instant restore; export CSVs regularly and upgrade before real orders if longer history is needed. If a device is lost: change password and revoke sessions in Neon Console → Auth.</p></div></div>`;
 }
-const VIEWS={'Dashboard':viewDashboard,'Products':viewProducts,'Inventory':viewInventory,'Order Pipeline':viewPipeline,'Orders':viewOrders,'Sales Ledger':viewLedger,'Sales Report':viewReport,'Collections':viewCollections,'Accounting':viewAccounting,'Invoices':viewInvoices,'Reconcile':viewReconcile,'Weaver Ledger':viewWeaver,'GST & Returns':viewGstReturns,'Audit Log':viewAudit,'Security':viewSecurity};
+/* ---------- admin: Partners (weaver logins) ---------- */
+function inviteText(partner,login){
+ return `Namaste ${partner?.name||''}, you are invited to Kamakshi Handlooms partner login.\n`+
+ `Open: https://admin.kamakshihandlooms.com\n`+
+ `Create your account with this exact email: ${login?.email||''}\n`+
+ `Verify the emailed code, then sign in with your password + emailed code.\n`+
+ `You can update stock for your pieces, respond to reorder requests, and see your payments / settlements (payout T+7 after delivery + return window).`;}
+function viewPartners(){
+ const updates=(DB.stock_adjustments||[]).filter(a=>a.partner_id||(a.actor&&a.actor!==(user?.email||''))).slice(0,20);
+ return `<h2>Partners — Weaver / Society Logins</h2>
+ <p class="muted">Invite a partner with their login email. They create their account with <b>exactly that email</b>, verify the emailed code, and then see only their own pieces, stock and payments. Disable a login to cut access immediately.</p>
+ <div class="toolbar"><button class="small" id="add-partner">+ Add partner</button>
+ <button class="small" id="invite-partner">+ Invite weaver login</button>
+ <button class="small" id="add-payout">+ Add payout / settlement</button>
+ <button class="small" id="gen-payouts">Generate payouts from due orders</button></div>
+ ${table(['Code','Partner','Place','Pieces','Login email','Login status','Actions'],
+  (DB.weavers||[]).map(w=>{const login=partnerLoginFor(w.id);
+   const pieces=DB.products.filter(p=>productBelongsTo(p,w.id)).length;
+   return `<tr><td>${esc(w.code||'—')}</td><td><b>${esc(w.name)}</b><br><small>${esc(w.type||'')}</small></td>
+   <td>${esc(w.place||'')}</td><td>${pieces}</td><td>${esc(login?.email||'—')}</td>
+   <td>${login?`<span class="tag ${login.status==='disabled'?'bad':login.status==='active'?'ok':'warn'}">${esc(login.status)}</span>`:'<span class="tag warn">not invited</span>'}</td>
+   <td><button class="small" data-invite="${esc(w.id)}">${login?'Edit login':'Invite'}</button>
+   ${login?`<button class="small" data-copy-invite="${esc(w.id)}">Copy invite</button>
+   <button class="small" data-toggle-login="${esc(w.id)}">${login.status==='disabled'?'Reactivate':'Disable'}</button>`:''}
+   <button class="small" data-preview="${esc(w.id)}">Preview as weaver</button>
+   <button class="small" data-bulk-reorder="${esc(w.id)}">Bulk reorder low stock</button></td></tr>`}),
+  'No partners yet — add your first society / weaver.')}
+ <h3>Payouts / settlements (all partners)</h3>
+ ${table(['Statement','Partner','Order','Piece','Gross','Deductions','Net payable','Paid so far','Balance due','Due (T+7)','Final payment','Status',''],
+  (DB.partner_payouts||[]).map(x=>{const b=payoutBreakup(x);
+   return `<tr><td>${esc(x.statement_no||'—')}</td><td>${esc(partnerById(x.partner_id)?.name||'')}</td>
+   <td>${esc(x.order_no||'—')}</td><td>${esc(x.piece_name||x.sku||'')}</td><td>${INR(b.gross)}</td>
+   <td>${b.totalDeductions>0?'− '+INR(b.totalDeductions):'Nil'}</td><td><b>${INR(b.net)}</b></td>
+   <td>${INR(b.paid)}</td><td><b>${INR(b.balance)}</b></td>
+   <td>${esc(x.due_on||'—')}</td>
+   <td>${b.fullyPaid?INR(b.finalAmount)+(b.finalOn?'<br><small>'+esc(b.finalOn)+(b.finalMethod?' · '+esc(b.finalMethod):'')+(b.finalReference?' · Ref '+esc(b.finalReference):'')+'</small>':''):INR(b.balance)+' due'}</td>
+   <td><span class="tag ${b.status==='Paid'?'ok':b.status==='Due'||b.status==='Partially paid'?'warn':'bad'}">${esc(b.status)}</span></td>
+   <td><button class="small" data-edit-payout="${esc(x.id)}">Edit breakup</button>
+   ${b.balance>0?`<button class="small" data-record-payment="${esc(x.id)}">Record payment</button>`:''}</td></tr>`}),
+  'No payout statements yet.')}
+ <h3>Weaver stock updates (audit)</h3>
+ ${table(['Date','Partner','SKU','Piece','Change','Stock after','By','Reason'],
+  updates.map(a=>`<tr><td>${esc(a.date||'')}</td><td>${esc(partnerById(a.partner_id)?.name||a.location||'')}</td>
+   <td>${esc(a.sku||'')}</td><td>${esc(a.product||'')}</td><td>${a.delta>0?'+':''}${a.delta}</td>
+   <td>${a.stock_after??''}</td><td>${esc(a.actor||'')}</td><td>${esc(a.reason||'')}</td></tr>`),
+  'No weaver stock updates yet.')}`;}
+function partnerForm(){
+ simpleForm('Add partner',codeField('Partner code','weaver')+
+  `<label>Name<input name="name" required></label>
+   <label>Type<select name="type"><option>Society</option><option>Weaver</option><option>Supplier</option></select></label>
+   <label>Place<input name="place" required></label>
+   <label>Phone<input name="phone"></label><label>Contact email<input name="email" type="email"></label>
+   <label>Terms<input name="terms" value="Consignment · payout T+7" required></label>`,d=>{
+  const code=wire.value();if(!wire.check()){$('#f-code').focus();return}bumpCounter(code);
+  const w={id:'w'+Date.now(),code,name:d.name,type:d.type,place:d.place,phone:d.phone||'',email:d.email||'',terms:d.terms,balance_due:0};
+  DB.weavers.unshift(w);audit('Added partner '+code+' '+d.name);saveDB();pushWeaver(w);
+  $('#modal').hidden=true;render();});
+ var wire=wireCode('weaver');}
+function inviteForm(partnerId){
+ if(!(DB.weavers||[]).length){alert('Add a partner first, then invite their login.');return}
+ const existing=partnerId?partnerLoginFor(partnerId):null;
+ simpleForm(existing?'Edit weaver login':'Invite weaver login',
+  `<label>Partner<select name="partner_id">${DB.weavers.map(w=>`<option value="${esc(w.id)}" ${String(partnerId||'')===String(w.id)?'selected':''}>${esc(w.name)}${w.code?' ('+esc(w.code)+')':''}</option>`).join('')}</select></label>
+   <label>Login email<input name="email" type="email" required value="${esc(existing?.email||'')}" placeholder="weaver@example.com">
+   <small class="hint">The weaver must create their account with exactly this email. Access is scoped to this partner only.</small></label>
+   <label>Display name<input name="display_name" value="${esc(existing?.display_name||'')}"></label>
+   <label>Status<select name="status">${['invited','active','disabled'].map(s=>`<option ${existing?.status===s?'selected':''}>${s}</option>`).join('')}</select></label>`,d=>{
+  const email=String(d.email||'').trim().toLowerCase();
+  const clash=(DB.partner_users||[]).find(x=>x.email===email&&String(x.partner_id)!==String(d.partner_id));
+  if(clash){alert('That email is already linked to another partner.');return}
+  DB.partner_users=DB.partner_users||[];
+  let login=DB.partner_users.find(x=>x.email===email);
+  if(login)Object.assign(login,{partner_id:d.partner_id,display_name:d.display_name,status:d.status});
+  else{login={email,partner_id:d.partner_id,display_name:d.display_name,status:d.status||'invited'};DB.partner_users.unshift(login)}
+  audit('Weaver login '+(existing?'updated':'invited')+': '+email+' -> '+(partnerById(d.partner_id)?.name||d.partner_id));
+  saveDB();pushPartnerUser(login);$('#modal').hidden=true;render();
+  modal(`<h3>Invite ready</h3><p>Send this to the weaver (WhatsApp / email):</p>
+   <textarea id="invite-text" rows="7" readonly>${esc(inviteText(partnerById(d.partner_id),login))}</textarea>
+   <button class="gold" id="copy-invite-btn">Copy invite</button>`);
+  $('#copy-invite-btn').onclick=()=>{const t=$('#invite-text');t.select();
+   if(navigator.clipboard)navigator.clipboard.writeText(t.value);else document.execCommand('copy');
+   $('#copy-invite-btn').textContent='Copied';};});}
+function payoutForm(existing){
+ if(!(DB.weavers||[]).length){alert('Add a partner first.');return}
+ const x=existing||{}, b=existing?payoutBreakup(x):null;
+ const val=(v,d='')=>esc(v===null||v===undefined||v===''?d:v);
+ simpleForm(existing?'Edit payout breakup':'Add payout / settlement',
+  (existing?`<label>Statement number<input name="code" id="f-code" value="${val(x.statement_no)}" required autocomplete="off" spellcheck="false">
+   <small class="hint">Auto-generated originally — edit only to correct it; must stay unique.</small>
+   <small class="field-error" id="f-code-error" role="alert" hidden></small></label>`
+   :codeField('Statement number','payout'))+
+  `<label>Partner<select name="partner_id">${DB.weavers.map(w=>`<option value="${esc(w.id)}" ${String(x.partner_id||'')===String(w.id)?'selected':''}>${esc(w.name)}</option>`).join('')}</select></label>
+   <label>Order no.<input name="order_no" value="${val(x.order_no)}"></label><label>SKU<input name="sku" value="${val(x.sku)}"></label>
+   <label>Piece<input name="piece_name" value="${val(x.piece_name)}"></label>
+   <label>Qty<input name="qty" type="number" min="1" value="${val(x.qty,1)}"></label>
+   <h4>Payment breakup (shown to the weaver — no margin/fees)</h4>
+   <label>Gross piece value ₹<input name="gross_amount" type="number" min="0" step="0.01" required value="${b?b.gross:''}">
+   <small class="hint">Partner's piece value before deductions — not the customer sale price.</small></label>
+   <label>Less: Return / RTO ₹<input name="deduction_return_rto" type="number" min="0" step="0.01" value="${b?b.return_rto:0}"></label>
+   <label>Less: Damage / QC ₹<input name="deduction_damage_qc" type="number" min="0" step="0.01" value="${b?b.damage_qc:0}"></label>
+   <label>Less: Advance adjusted ₹<input name="deduction_advance" type="number" min="0" step="0.01" value="${b?b.advance:0}"></label>
+   <label>Less: TDS ₹<input name="deduction_tds" type="number" min="0" step="0.01" value="${b?b.tds:0}"></label>
+   <p class="muted">Net payable = gross − deductions. Balance due = net payable − paid so far. Both are calculated automatically.</p>
+   <label>Paid so far ₹<input name="paid_amount" type="number" min="0" step="0.01" value="${b?b.paid:0}"></label>
+   <label>Due date (T+7)<input name="due_on" type="date" value="${val(x.due_on,today())}"></label>
+   <label>Status<select name="status">${['Upcoming','Due','Partially paid','Paid','On hold'].map(st=>`<option ${b&&b.status===st?'selected':(!b&&st==='Due'?'selected':'')}>${st}</option>`).join('')}</select>
+   <small class="hint">Paid / Partially paid are also set automatically from paid so far vs net payable.</small></label>
+   <h4>Final payment (when fully paid)</h4>
+   <label>Final payment amount ₹<input name="final_payment_amount" type="number" min="0" step="0.01" value="${b&&b.finalAmount?b.finalAmount:''}"></label>
+   <label>Final payment date<input name="final_payment_on" type="date" value="${val(b?b.finalOn:'')}"></label>
+   <label>Final payment method<select name="final_payment_method"><option value="">—</option>${PAYMENT_METHODS.map(m=>`<option ${b&&b.finalMethod===m?'selected':''}>${m}</option>`).join('')}</select></label>
+   <label>Final payment reference<input name="final_payment_reference" value="${val(b?b.finalReference:'')}">
+   <small class="hint">Safe reference only (UPI/bank reference or last digits) — never a full account number. The weaver sees this.</small></label>`,d=>{
+  const code=wire.value();
+  if(existing){if(!code||/\s/.test(code)){alert('Statement number is required, without spaces.');return}
+   const clash=(DB.partner_payouts||[]).some(y=>String(y.id)!==String(x.id)&&String(y.statement_no||'').toLowerCase()===code.toLowerCase());
+   if(clash){alert(code+' is already used by another payout statement.');return}}
+  else{if(!wire.check()){$('#f-code').focus();return}bumpCounter(code)}
+  const gross=Number(d.gross_amount)||0;
+  const deductions=['deduction_return_rto','deduction_damage_qc','deduction_advance','deduction_tds']
+   .reduce((t,k)=>t+(Number(d[k])||0),0);
+  if(deductions>gross){alert('Deductions ('+INR(deductions)+') cannot exceed gross piece value ('+INR(gross)+').');return}
+  const net=gross-deductions, paid=Number(d.paid_amount)||0;
+  if(paid>net){alert('Paid so far ('+INR(paid)+') cannot exceed net payable ('+INR(net)+').');return}
+  const row=applyBreakup({...(existing||{}),id:existing?x.id:'pp'+Date.now(),statement_no:code,
+   partner_id:d.partner_id,order_no:d.order_no||'',sku:d.sku||'',piece_name:d.piece_name||'',
+   qty:Math.max(1,Number(d.qty)||1),gross_amount:gross,
+   deduction_return_rto:Number(d.deduction_return_rto)||0,deduction_damage_qc:Number(d.deduction_damage_qc)||0,
+   deduction_advance:Number(d.deduction_advance)||0,deduction_tds:Number(d.deduction_tds)||0,
+   paid_amount:paid,due_on:d.due_on||'',status:d.status,
+   final_payment_amount:Number(d.final_payment_amount)||0,final_payment_on:d.final_payment_on||'',
+   final_payment_method:d.final_payment_method||'',final_payment_reference:d.final_payment_reference||'',
+   paid_on:d.final_payment_on||x.paid_on||'',reference:d.final_payment_reference||''});
+  DB.partner_payouts=DB.partner_payouts||[];
+  if(!existing)DB.partner_payouts.unshift(row);
+  else Object.assign(x,row);
+  audit('Payout statement '+code+' net '+INR(row.amount)+' balance '+INR(row.balance_due)+' -> '+(partnerById(d.partner_id)?.name||''));
+  saveDB();pushPayout(row);$('#modal').hidden=true;render();});
+ var wire=existing?{value(){const i=$('#f-code');i.value=i.value.trim().toUpperCase();return i.value},check:()=>true}
+  :wireCode('payout');}
+function recordPaymentForm(row){
+ if(!row)return;const b=payoutBreakup(row);
+ if(b.balance<=0){alert('This payout is already fully paid.');return}
+ simpleForm('Record payment — '+(row.statement_no||row.order_no||''),
+  `<p class="muted">Net payable ${INR(b.net)} · Paid so far ${INR(b.paid)} · <b>Balance due ${INR(b.balance)}</b>${row.due_on?' · Due '+esc(row.due_on)+' (T+7)':''}</p>
+   <label>Payment amount ₹<input name="pay_amount" type="number" min="0.01" step="0.01" required value="${b.balance}">
+   <small class="hint">Paying the full balance records this as the final payment.</small></label>
+   <label>Payment date<input name="pay_on" type="date" required value="${today()}"></label>
+   <label>Method<select name="pay_method">${PAYMENT_METHODS.map(m=>`<option>${m}</option>`).join('')}</select></label>
+   <label>Reference<input name="pay_reference">
+   <small class="hint">Safe reference only (UPI/bank reference or last digits) — the weaver sees this.</small></label>`,d=>{
+  const amt=Number(d.pay_amount)||0;
+  if(amt<=0||amt>b.balance){alert('Payment must be between ₹1 and the balance due '+INR(b.balance)+'.');return}
+  row.paid_amount=b.paid+amt;
+  row.last_payment_amount=amt;row.last_payment_on=d.pay_on||today();
+  row.last_payment_method=d.pay_method||'';row.last_payment_reference=d.pay_reference||'';
+  if(amt>=b.balance){row.final_payment_amount=amt;row.final_payment_on=d.pay_on||today();
+   row.final_payment_method=d.pay_method||'';row.final_payment_reference=d.pay_reference||'';
+   row.paid_on=row.final_payment_on;row.reference=row.final_payment_reference;}
+  applyBreakup(row);
+  audit('Payout payment '+(row.statement_no||row.order_no)+' '+INR(amt)+' · balance '+INR(row.balance_due));
+  saveDB();pushPayout(row);$('#modal').hidden=true;render();});}
+function generatePayouts(){
+ const due=DB.orders.filter(o=>['Payout Due','Delivered','Return Window'].includes(o.stage));
+ let made=0;DB.partner_payouts=DB.partner_payouts||[];
+ due.forEach(o=>{const prod=DB.products.find(p=>p.name===o.product||p.sku===o.sku);
+  const pid=prod?partnerIdForProduct(prod):null;if(!pid)return;
+  if(DB.partner_payouts.some(x=>String(x.partner_id)===String(pid)&&x.order_no===o.no))return;
+  const code=nextCode('payout');bumpCounter(code);
+  const row={id:'pp'+Date.now()+Math.random(),statement_no:code,partner_id:pid,order_no:o.no,
+   sku:prod.sku||'',piece_name:o.product||prod.name||'',qty:o.qty||1,amount:num(o.weaver_cost),gross_amount:num(o.weaver_cost),paid_amount:0,
+   due_on:today(),paid_on:'',status:'Due'};
+  DB.partner_payouts.unshift(row);pushPayout(row);made++;});
+ audit('Generated '+made+' payout statements from due orders');saveDB();render();
+ alert(made?made+' payout statement(s) created.':'No new payout-due orders with a linked partner.');}
+
+/* ---------- weaver restricted views ---------- */
+function previewBanner(){return previewingPartner?
+ `<div class="banner">Previewing as ${esc(currentPartner?.name||'weaver')} — this is exactly what they see.
+  <button class="small" id="exit-preview">Back to admin</button></div>`:''}
+function viewMyPieces(){
+ const pieces=myProducts();
+ return `<h2>My Pieces</h2>${previewBanner()}
+ <p class="muted">${esc(currentPartner?.name||'')} · Update stock quantity and availability for your pieces. Kamakshi Handlooms manages pricing and publishing.</p>
+ <div class="cards">
+  <div class="card">My pieces<b>${pieces.length}</b></div>
+  <div class="card">Pieces in stock<b>${sum(pieces,p=>p.stock)}</b></div>
+  <div class="card">Low stock<b>${pieces.filter(p=>num(p.stock)<=DB.settings.low_stock).length}</b>at or below ${DB.settings.low_stock}</div>
+  <div class="card">In weaving<b>${sum(pieces,p=>p.in_weaving_qty)}</b>pieces being made</div>
+ </div>
+ ${announcementBoardHtml()}
+ ${table(['Picture','SKU','Piece','Stock','Reserved','Available','In weaving','Ready date','Availability','Status',''],
+  pieces.map(p=>`<tr><td>${thumbHtml(p)}</td><td>${esc(p.sku)}</td>
+   <td><b>${esc(p.name)}</b><br><small>${esc(p.weave||'')} · ${esc(p.colour||'')}</small></td>
+   <td><b>${num(p.stock)}</b></td><td>${num(p.reserved)}</td><td>${num(p.stock)-num(p.reserved)}</td><td>${num(p.in_weaving_qty)}</td><td>${esc(p.ready_on||'—')}</td>
+   <td>${p.weaver_available===false||num(p.stock)<=0?'<span class="tag bad">Not available</span>':'<span class="tag ok">Available</span>'}</td>
+   <td>${esc(p.status||'')}</td>
+   <td><button class="small" data-my-edit="${esc(p.id)}">Update stock / readiness / photo</button></td></tr>`),
+  'No pieces linked to you yet — Kamakshi Handlooms will link your pieces here.')}`;}
+function myPieceForm(p){
+ if(!p||!productBelongsTo(p,currentPartnerId))return;
+ modal(`<h3>${esc(p.name)}</h3><p class="muted">${esc(p.sku)} · ${esc(p.weave||'')}</p>
+ <form id="mpf">
+  <label>Stock quantity<input name="stock" type="number" min="0" step="1" value="${num(p.stock)}" required></label>
+  <label><input type="checkbox" name="available" ${p.weaver_available===false?'':'checked'} style="width:auto"> Available for orders</label>
+  <label>Pieces in weaving now<input name="in_weaving_qty" type="number" min="0" step="1" value="${num(p.in_weaving_qty)}">
+  <small class="hint">Readiness for Kamakshi Handlooms: how many of this piece are on the loom / being finished.</small></label>
+  <label>Expected ready date<input name="ready_on" type="date" value="${esc(p.ready_on||'')}"></label>
+  <div class="pic-field"><span class="pic-label">Piece picture</span>
+   <div id="mp-preview">${productImage(p)?`<img class="pic-preview" src="${esc(productImage(p))}" alt="Piece picture">`:'<span class="muted">No picture yet</span>'}</div>
+   <label>Upload picture<input type="file" id="mp-file" accept="image/*"></label>
+   <small class="field-error" id="mp-pic-error" role="alert" hidden></small></div>
+  <button class="gold">Save stock update</button></form>`);
+ let uploaded='';
+ $('#mp-file').addEventListener('change',async e=>{
+  const file=e.target.files&&e.target.files[0];if(!file)return;
+  try{uploaded=await compressImageFile(file);
+   $('#mp-preview').innerHTML=`<img class="pic-preview" src="${esc(uploaded)}" alt="Piece picture">`;}
+  catch(err){const el=$('#mp-pic-error');el.textContent=err.message||'Picture upload failed.';el.hidden=false}});
+ $('#mpf').onsubmit=async e=>{e.preventDefault();
+  const f=new FormData(e.target);
+  const stock=Math.max(0,Math.trunc(Number(f.get('stock'))||0));
+  const available=f.has('available')&&stock>0;
+  const delta=stock-num(p.stock);
+  p.stock=stock;p.weaver_available=available;p.in_weaving_qty=Math.max(0,Math.trunc(Number(f.get('in_weaving_qty'))||0));p.ready_on=f.get('ready_on')||'';
+  if(uploaded)p.photo_url=uploaded;
+  recordStockAdjustment(p,delta,'Weaver stock update · readiness '+p.in_weaving_qty+' in weaving'+(p.ready_on?' ready '+p.ready_on:''),currentPartner?.name||p.weaver);
+  saveDB();$('#modal').hidden=true;render();
+  await pushWeaverStock(p,uploaded||null);};}
+function viewMyPayments(){
+ const rows=myPayouts().map(x=>({x,b:payoutBreakup(x)}));
+ const totalEarned=sum(rows,r=>r.b.net);
+ const totalPaid=sum(rows,r=>r.b.paid);
+ const balanceDue=sum(rows,r=>r.b.balance);
+ const open=rows.filter(r=>r.b.balance>0)
+  .sort((a,c)=>String(a.x.due_on||'9999').localeCompare(String(c.x.due_on||'9999')));
+ const next=open[0];
+ const statements=[...new Set(rows.map(r=>r.x.statement_no).filter(Boolean))];
+ return `<h2>My Payments & Settlements</h2>${previewBanner()}
+ <p class="muted">Payout is T+${DB.settings.payout_days} after delivery + return window. Every amount below shows its full breakup: gross piece value, deductions, net payable, paid so far and balance due.</p>
+ <div class="cards">
+  <div class="card">Total earned<b>${INR(totalEarned)}</b>net payable, all statements</div>
+  <div class="card">Paid to you<b>${INR(totalPaid)}</b>${rows.filter(r=>r.b.paid>0).length} statement(s) with payment</div>
+  <div class="card">Balance due to you<b>${INR(balanceDue)}</b>${open.length} statement(s) open</div>
+  <div class="card">Next final payment<b>${next?INR(next.b.balance):'—'}</b>${next?(next.x.due_on?'by '+esc(next.x.due_on)+' (T+'+DB.settings.payout_days+')':'after delivery + return window')+(next.x.statement_no?' · '+esc(next.x.statement_no):''):'nothing pending'}</div>
+ </div>
+ <h3>Payout statements — payment breakup</h3>
+ ${rows.length?`<div class="grid2">${rows.map(({x,b})=>`<div class="card">
+   <b style="font-size:1.05rem">${esc(x.statement_no||x.order_no||'Payout')}</b>
+   <p>${esc(x.piece_name||x.sku||'')}${x.order_no?' · Order '+esc(x.order_no):''}${x.sku?' · '+esc(x.sku):''} · Qty ${x.qty||1}
+   <span class="tag ${b.status==='Paid'?'ok':b.status==='Due'||b.status==='Partially paid'?'warn':'bad'}">${esc(b.status)}</span></p>
+   ${breakupLines(x)}</div>`).join('')}</div>`
+  :'<p class="muted">No settlements yet — your first payout will appear here after delivery + return window.</p>'}
+ <h3>Statement summary</h3>
+ ${table(['Statement','Orders','Net payable','Paid so far','Balance due','Status'],
+  statements.map(no=>{const g=rows.filter(r=>r.x.statement_no===no);
+   return `<tr><td>${esc(no)}</td><td>${g.length}</td><td><b>${INR(sum(g,r=>r.b.net))}</b></td>
+   <td>${INR(sum(g,r=>r.b.paid))}</td><td><b>${INR(sum(g,r=>r.b.balance))}</b></td>
+   <td>${esc([...new Set(g.map(r=>r.b.status))].join(', '))}</td></tr>`}),
+  'No payout statements yet.')}
+ <h3>Settlement status</h3>
+ ${table(['Order','Settlement date','Status'],
+  mySettlements().map(x=>`<tr><td>${esc(x.order||x.order_no||'—')}</td><td>${esc(x.date||x.settled_on||'—')}</td><td>${esc(x.status||'')}</td></tr>`),
+  'No settlement records yet.')}`;}
+function viewMyProfile(){
+ const login=(DB.partner_users||[]).find(x=>String(x.partner_id)===String(currentPartnerId));
+ return `<h2>My Profile</h2>${previewBanner()}
+ <div class="grid2"><div class="card"><b style="font-size:1.1rem">${esc(currentPartner?.name||'Partner')}</b>
+ <p>${esc(currentPartner?.type||'')} · ${esc(currentPartner?.place||'')}</p>
+ <p>Partner code: ${esc(currentPartner?.code||'—')}<br>Terms: ${esc(currentPartner?.terms||'Consignment · payout T+7')}</p>
+ <p>Login email: ${esc(login?.email||user?.email||'')}</p></div>
+ <div class="card"><b style="font-size:1.1rem">Display name</b>
+ <form id="profile-form"><label>Name shown in portal<input name="display_name" value="${esc(login?.display_name||'')}"></label>
+ <button class="gold">Save profile</button></form>
+ <p class="small muted">For bank details, address or terms changes, contact Kamakshi Handlooms directly — those are kept admin-only for your security.</p></div></div>`;}
+
+
+/* ---------- admin: Reorders + practical ops hub ---------- */
+let qcPhotoDraft={};
+function reorderForm(product){
+ if(!(DB.weavers||[]).length){alert('Add a partner first in Partners, then place a reorder.');return}
+ const p=product||lowStockProducts()[0]||DB.products[0];
+ if(!p){alert('Add a product first.');return}
+ const open=openReorderFor(p.id);
+ simpleForm('Place reorder request',
+  `<label>Piece<select name="product_id" id="ro-product">${DB.products.map(x=>`<option value="${esc(x.id)}" ${String(x.id)===String(p.id)?'selected':''}>${esc(x.name)} (${esc(x.sku)}) — stock ${num(x.stock)}${num(x.stock)<=DB.settings.low_stock?' · LOW':''}</option>`).join('')}</select></label>
+   <label>Weaver / society<select name="partner_id" id="ro-partner">${DB.weavers.map(w=>`<option value="${esc(w.id)}" ${String(partnerIdForProduct(p)||'')===String(w.id)?'selected':''}>${esc(w.name)}</option>`).join('')}</select>
+   <small class="hint">This request appears in that weaver's login under Reorder Requests.</small></label>
+   ${open?`<p class="banner">Open reorder already exists for this piece: ${esc(open.code)} · ${open.qty} pcs · ${esc(open.status)}. Placing another is allowed if you need more.</p>`:''}
+   <label>Quantity needed<input name="qty" type="number" min="1" step="1" required value="${suggestedReorderQty(p)}">
+   <small class="hint">Suggested from low-stock threshold (${DB.settings.low_stock}) — edit freely.</small></label>
+   <label>Needed-by date<input name="needed_by" type="date" required value="${today()}"></label>
+   <label>Priority<select name="priority">${REORDER_PRIORITIES.map(x=>`<option>${x}</option>`).join('')}</select></label>
+   <label>Note for weaver<textarea name="note" rows="3" placeholder="Colour, border, packing, QC photo needed before dispatch…"></textarea></label>`,d=>{
+  const prod=DB.products.find(x=>x.id===d.product_id);
+  if(!prod||!d.partner_id){alert('Choose piece and partner.');return}
+  if(Number(d.qty)<1){alert('Quantity must be at least 1.');return}
+  const row=createReorder({product:prod,partner_id:d.partner_id,qty:d.qty,needed_by:d.needed_by,note:d.note,priority:d.priority});
+  $('#modal').hidden=true;tab='Reorders';render();
+  alert('Reorder '+row.code+' placed — it now shows in the weaver login.');});
+ const sel=$('#ro-product');
+ if(sel)sel.onchange=()=>{const prod=DB.products.find(x=>x.id===sel.value);
+  const pid=prod?partnerIdForProduct(prod):null;
+  if(pid&&$('#ro-partner'))$('#ro-partner').value=pid;};}
+function bulkReorderForm(partnerId){
+ if(!(DB.weavers||[]).length){alert('Add a partner first.');return}
+ const lowFor=pid=>lowStockProducts().filter(p=>productBelongsTo(p,pid)&&!openReorderFor(p.id));
+ simpleForm('Bulk reorder — low stock for one partner',
+  `<label>Weaver / society<select name="partner_id" id="bulk-partner">${DB.weavers.map(w=>`<option value="${esc(w.id)}" ${String(partnerId||'')===String(w.id)?'selected':''}>${esc(w.name)} — ${lowFor(w.id).length} low piece(s) without open reorder</option>`).join('')}</select></label>
+   <div id="bulk-list" class="small"></div>
+   <label>Quantity per piece<input name="qty" type="number" min="1" step="1" required value="10"></label>
+   <label>Needed-by date<input name="needed_by" type="date" required value="${today()}"></label>
+   <label>Priority<select name="priority">${REORDER_PRIORITIES.map(x=>`<option>${x}</option>`).join('')}</select></label>
+   <label>Note for weaver<textarea name="note" rows="2"></textarea></label>`,d=>{
+  const pieces=lowFor(d.partner_id);
+  if(!pieces.length){alert('No low-stock pieces without an open reorder for this partner.');return}
+  const codes=pieces.map(prod=>createReorder({product:prod,partner_id:d.partner_id,qty:d.qty,needed_by:d.needed_by,note:d.note,priority:d.priority}).code);
+  $('#modal').hidden=true;tab='Reorders';render();
+  alert(codes.length+' reorder request(s) placed: '+codes.join(', '));});
+ const show=()=>{const pieces=lowFor($('#bulk-partner').value);
+  $('#bulk-list').innerHTML=pieces.length?'<b>Will request:</b> '+pieces.map(p=>esc(p.name)+' (stock '+num(p.stock)+')').join(', ')
+   :'No low-stock pieces without an open reorder for this partner.';};
+ $('#bulk-partner').onchange=show;show();}
+function announcementForm(){
+ simpleForm('Post announcement / notice',
+  `<label>For<select name="partner_id"><option value="">All weavers</option>${DB.weavers.map(w=>`<option value="${esc(w.id)}">${esc(w.name)} only</option>`).join('')}</select></label>
+   <label>Title<input name="title" required placeholder="e.g. Onam dispatch cut-off"></label>
+   <label>Message<textarea name="body" rows="4" required></textarea></label>
+   <label>Priority<select name="priority">${REORDER_PRIORITIES.map(x=>`<option>${x}</option>`).join('')}</select></label>
+   <label>Show until (optional)<input name="expires_on" type="date"></label>`,d=>{
+  const code=nextCode('announcement');bumpCounter(code);
+  const row={id:'notice'+Date.now(),code,partner_id:d.partner_id||null,title:d.title,body:d.body,
+   priority:d.priority,expires_on:d.expires_on||'',active:true,date:today(),created_at:new Date().toISOString(),created_by:user?.email||'demo'};
+  DB.partner_announcements=DB.partner_announcements||[];DB.partner_announcements.unshift(row);
+  audit('Announcement '+code+' posted: '+d.title);saveDB();pushOpsRow('partner_announcements',row);
+  $('#modal').hidden=true;render();});}
+function dispatchTaskForm(order){
+ if(!(DB.weavers||[]).length){alert('Add a partner first.');return}
+ const prod=order?DB.products.find(p=>p.name===order.product||p.sku===order.sku):null;
+ simpleForm('QC / dispatch task for weaver',
+  `<label>Weaver / society<select name="partner_id">${DB.weavers.map(w=>`<option value="${esc(w.id)}" ${prod&&String(partnerIdForProduct(prod)||'')===String(w.id)?'selected':''}>${esc(w.name)}</option>`).join('')}</select></label>
+   <label>Order no. (optional)<input name="order_no" value="${esc(order?.no||'')}"></label>
+   <label>Piece<input name="piece_name" required value="${esc(order?.product||prod?.name||'')}"></label>
+   <label>SKU<input name="sku" value="${esc(prod?.sku||'')}"></label>
+   <label>Qty<input name="qty" type="number" min="1" value="${order?.qty||1}" required></label>
+   <label>Expected dispatch date<input name="expected_dispatch_on" type="date" value="${today()}"></label>
+   <label>Note<textarea name="note" rows="2" placeholder="Upload QC photo before dispatch…"></textarea></label>`,d=>{
+  const code=nextCode('dispatch');bumpCounter(code);
+  const row={id:'dsp'+Date.now(),code,partner_id:d.partner_id,order_no:d.order_no||'',piece_name:d.piece_name,
+   sku:d.sku||'',qty:Math.max(1,Number(d.qty)||1),expected_dispatch_on:d.expected_dispatch_on||'',
+   note:d.note||'',status:'QC pending',qc_photo_url:'',date:today(),created_at:new Date().toISOString()};
+  DB.dispatch_tasks=DB.dispatch_tasks||[];DB.dispatch_tasks.unshift(row);
+  audit('Dispatch/QC task '+code+' created for '+(partnerById(d.partner_id)?.name||''));saveDB();pushOpsRow('dispatch_tasks',row);
+  $('#modal').hidden=true;tab='Reorders';render();});}
+function partnerReturnForm(){
+ if(!(DB.weavers||[]).length){alert('Add a partner first.');return}
+ simpleForm('Return to weaver — tracking',
+  `<label>Weaver / society<select name="partner_id">${DB.weavers.map(w=>`<option value="${esc(w.id)}">${esc(w.name)}</option>`).join('')}</select></label>
+   <label>Piece<input name="piece_name" required></label><label>SKU<input name="sku"></label>
+   <label>Qty<input name="qty" type="number" min="1" value="1" required></label>
+   <label>Reason<select name="reason"><option>Customer return</option><option>QC reject</option><option>Damage</option><option>Wrong piece sent</option><option>Other</option></select></label>
+   <label>Tracking reference<input name="tracking_ref" placeholder="Courier / AWB (safe reference)"></label>
+   <label>Sent-back date<input name="sent_on" type="date" value="${today()}"></label>
+   <label>Note<textarea name="note" rows="2"></textarea></label>`,d=>{
+  const code=nextCode('partner_return');bumpCounter(code);
+  const row={id:'rtw'+Date.now(),code,partner_id:d.partner_id,piece_name:d.piece_name,sku:d.sku||'',
+   qty:Math.max(1,Number(d.qty)||1),reason:d.reason,tracking_ref:d.tracking_ref||'',sent_on:d.sent_on||today(),
+   note:d.note||'',status:'Sent back',received_on:'',qc_note:'',date:today(),created_at:new Date().toISOString()};
+  DB.partner_returns=DB.partner_returns||[];DB.partner_returns.unshift(row);
+  audit('Return to weaver '+code+' sent: '+row.qty+' × '+row.piece_name);saveDB();pushOpsRow('partner_returns',row);
+  $('#modal').hidden=true;render();});}
+function viewReorders(){
+ const low=lowStockProducts(), reqs=DB.reorder_requests||[];
+ const open=reqs.filter(r=>REORDER_OPEN.includes(r.status));
+ const overdue=open.filter(r=>r.needed_by&&r.needed_by<today());
+ return `<h2>Reorders & Weaver Ops</h2>
+ <p class="muted">Low-stock auto-alert list, reorder requests reflected in weaver logins, dispatch/QC tasks, returns to weaver, notices and payout calendar. No margins anywhere here.</p>
+ <div class="cards">
+  <div class="card">Low-stock alerts<b>${low.length}</b>stock ≤ ${DB.settings.low_stock}</div>
+  <div class="card">Open reorders<b>${open.length}</b>${reqs.filter(r=>r.status==='Requested').length} awaiting weaver</div>
+  <div class="card">Overdue reorders<b>${overdue.length}</b>past needed-by date</div>
+  <div class="card">Dispatch / QC open<b>${(DB.dispatch_tasks||[]).filter(x=>!['Dispatched','Cancelled'].includes(x.status)).length}</b></div>
+  <div class="card">Returns to weaver open<b>${(DB.partner_returns||[]).filter(x=>!['Closed','Cancelled'].includes(x.status)).length}</b></div>
+  <div class="card">Payout balance due<b>${INR(sum(payoutDueCalendar(),g=>g.total))}</b>see calendar below</div>
+ </div>
+ <div class="toolbar"><button class="small" id="place-reorder">+ Place reorder</button>
+ <button class="small" id="bulk-reorder">Bulk reorder for partner</button>
+ <button class="small" id="add-dispatch">+ QC / dispatch task</button>
+ <button class="small" id="add-partner-return">+ Return to weaver</button>
+ <button class="small" id="add-notice">+ Announcement</button></div>
+ ${announcementBoardHtml()}
+ <h3>Low-stock auto-alert list</h3>
+ ${table(['Picture','SKU','Piece','Stock','In weaving','Ready date','Partner','Suggested qty','Open reorder',''],
+  low.map(p=>{const o=openReorderFor(p.id);return `<tr><td>${thumbHtml(p)}</td><td>${esc(p.sku)}</td>
+   <td><b>${esc(p.name)}</b></td><td><span class="tag bad">${num(p.stock)} left</span></td>
+   <td>${num(p.in_weaving_qty)}</td><td>${esc(p.ready_on||'—')}</td>
+   <td>${esc(partnerById(partnerIdForProduct(p))?.name||p.weaver||'Not linked')}</td>
+   <td>${suggestedReorderQty(p)}</td><td>${o?esc(o.code)+' · '+esc(o.status):'—'}</td>
+   <td><button class="small" data-reorder="${esc(p.id)}">Place reorder</button></td></tr>`}),
+  'No low-stock pieces — all above threshold '+DB.settings.low_stock+'.')}
+ <h3>Reorder requests</h3>
+ ${table(['Code','Partner','Piece','Qty','Needed by','Priority','Status / progress','Expected ready','Expected dispatch','QC photo','Weaver note',''],
+  reqs.map(r=>`<tr><td><b>${esc(r.code)}</b><br><small>${esc(r.requested_on||'')}</small></td>
+   <td>${esc(partnerById(r.partner_id)?.name||'')}</td><td>${esc(r.piece_name||'')}<br><small>${esc(r.sku||'')}</small></td>
+   <td>${r.qty}</td><td>${esc(r.needed_by||'—')}${REORDER_OPEN.includes(r.status)&&r.needed_by&&r.needed_by<today()?' <span class="tag bad">Overdue</span>':''}</td>
+   <td>${esc(r.priority||'Normal')}</td><td>${reorderTag(r.status)}${reorderProgress(r)}</td>
+   <td>${esc(r.expected_ready_on||'—')}</td><td>${esc(r.expected_dispatch_on||'—')}</td>
+   <td>${qcPhotoHtml(r.qc_photo_url)}</td><td>${esc(r.response_note||r.note||'')}</td>
+   <td>${REORDER_OPEN.includes(r.status)?`<button class="small" data-receive-reorder="${esc(r.id)}">Mark received (+stock)</button>
+   <button class="small" data-cancel-reorder="${esc(r.id)}">Cancel</button>`:r.status==='Received'?'<span class="tag ok">Stock added</span>':''}</td></tr>`),
+  'No reorder requests yet — place one from the low-stock list.')}
+ <h3>Dispatch / QC tasks</h3>
+ ${table(['Code','Partner','Order','Piece','Qty','Expected dispatch','Status','QC photo','Note'],
+  (DB.dispatch_tasks||[]).map(x=>`<tr><td>${esc(x.code)}</td><td>${esc(partnerById(x.partner_id)?.name||'')}</td>
+   <td>${esc(x.order_no||'—')}</td><td>${esc(x.piece_name)}<br><small>${esc(x.sku||'')}</small></td><td>${x.qty}</td>
+   <td>${esc(x.expected_dispatch_on||'—')}</td><td>${esc(x.status)}</td><td>${qcPhotoHtml(x.qc_photo_url)}</td><td>${esc(x.note||'')}</td></tr>`),
+  'No dispatch / QC tasks yet.')}
+ <h3>Returns to weaver</h3>
+ ${table(['Code','Partner','Piece','Qty','Reason','Tracking','Sent','Status','Received / QC note'],
+  (DB.partner_returns||[]).map(x=>`<tr><td>${esc(x.code)}</td><td>${esc(partnerById(x.partner_id)?.name||'')}</td>
+   <td>${esc(x.piece_name)}<br><small>${esc(x.sku||'')}</small></td><td>${x.qty}</td><td>${esc(x.reason)}</td>
+   <td>${esc(x.tracking_ref||'—')}</td><td>${esc(x.sent_on||'')}</td><td>${esc(x.status)}</td>
+   <td>${esc(x.received_on||'')}${x.qc_note?' · '+esc(x.qc_note):''}</td></tr>`),
+  'No returns to weaver tracked yet.')}
+ <h3>Payout due calendar</h3>
+ ${table(['Due date','Total due','Statements'],
+  payoutDueCalendar().map(g=>`<tr><td><b>${esc(g.due_on)}</b></td><td><b>${INR(g.total)}</b></td>
+   <td>${g.rows.map(({x,b})=>esc(partnerById(x.partner_id)?.name||'')+' '+esc(x.statement_no||'')+' '+INR(b.balance)).join('<br>')}</td></tr>`),
+  'No payout balances due.')}
+ <h3>Ops audit trail</h3>
+ ${table(['When','Actor','Action'],opsAuditRows().map(a=>`<tr><td>${esc(new Date(a.at).toLocaleString('en-IN'))}</td><td>${esc(a.actor)}</td><td>${esc(a.action)}</td></tr>`),
+  'No ops audit entries yet.')}`;}
+/* ---------- weaver: reorder requests + dispatch/QC + returns ---------- */
+function viewMyReorders(){
+ const reqs=myReorders(), tasks=myDispatchTasks(), rets=myPartnerReturns();
+ const open=reqs.filter(r=>REORDER_OPEN.includes(r.status));
+ return `<h2>Reorder Requests</h2>${previewBanner()}
+ <p class="muted">Requests from Kamakshi Handlooms for your pieces. Accept, give expected ready + dispatch dates, upload QC photo before dispatch, and update progress.</p>
+ <div class="cards">
+  <div class="card">New requests<b>${reqs.filter(r=>r.status==='Requested').length}</b>waiting for your response</div>
+  <div class="card">Open requests<b>${open.length}</b></div>
+  <div class="card">Dispatch / QC tasks<b>${tasks.filter(x=>!['Dispatched','Cancelled'].includes(x.status)).length}</b>open</div>
+  <div class="card">Returns coming to you<b>${rets.filter(x=>!['Closed','Cancelled'].includes(x.status)).length}</b></div>
+ </div>
+ ${announcementBoardHtml()}
+ <h3>My reorder requests</h3>
+ ${reqs.length?`<div class="grid2">${reqs.map(r=>`<div class="card">
+   <b style="font-size:1.05rem">${esc(r.code)} · ${esc(r.piece_name||r.sku||'')}</b>
+   <p>${r.qty} pieces · Needed by <b>${esc(r.needed_by||'—')}</b> · Priority ${esc(r.priority||'Normal')} ${reorderTag(r.status)}</p>
+   ${r.note?`<p class="small">Note: ${esc(r.note)}</p>`:''}
+   ${reorderProgress(r)}
+   <div class="qc-box">${qcPhotoHtml(r.qc_photo_url)}</div>
+   ${REORDER_OPEN.includes(r.status)?`<form class="reorder-update" data-reorder-form="${esc(r.id)}">
+    <label>Status<select name="status">${REORDER_STATUSES.filter(st=>st!=='Received').map(st=>`<option ${r.status===st?'selected':''}>${st}</option>`).join('')}</select></label>
+    <label>Expected ready date<input name="expected_ready_on" type="date" value="${esc(r.expected_ready_on||'')}"></label>
+    <label>Expected dispatch date<input name="expected_dispatch_on" type="date" value="${esc(r.expected_dispatch_on||'')}"></label>
+    <label>QC / dispatch photo<input type="file" accept="image/*" data-qc-file="${esc(r.id)}">
+    <small class="hint">Photo is compressed automatically. Upload before dispatch.</small></label>
+    <label>Your note<input name="response_note" value="${esc(r.response_note||'')}" placeholder="e.g. On loom, ready Friday"></label>
+    <div class="toolbar">
+     ${r.status==='Requested'?`<button type="button" class="small" data-accept-reorder="${esc(r.id)}">Accept</button>
+     <button type="button" class="small" data-decline-reorder="${esc(r.id)}">Decline</button>`:''}
+     <button class="small">Update status</button>
+    </div></form>`:`<p class="small muted">${r.status==='Received'?'Received by Kamakshi Handlooms'+(r.received_on?' on '+esc(r.received_on):'')+'. Thank you.':'This request is closed.'}</p>`}
+  </div>`).join('')}</div>`:'<p class="muted">No reorder requests yet — new requests will appear here with a badge.</p>'}
+ <h3>Dispatch / QC tasks</h3>
+ ${tasks.length?`<div class="grid2">${tasks.map(x=>`<div class="card">
+   <b style="font-size:1.05rem">${esc(x.code)} · ${esc(x.piece_name)}</b>
+   <p>${x.qty} pieces${x.order_no?' · Order '+esc(x.order_no):''} · Expected dispatch <b>${esc(x.expected_dispatch_on||'—')}</b></p>
+   ${x.note?`<p class="small">${esc(x.note)}</p>`:''}<div class="qc-box">${qcPhotoHtml(x.qc_photo_url)}</div>
+   ${!['Dispatched','Cancelled'].includes(x.status)?`<form data-dispatch-form="${esc(x.id)}">
+    <label>Status<select name="status">${DISPATCH_STATUSES.map(st=>`<option ${x.status===st?'selected':''}>${st}</option>`).join('')}</select></label>
+    <label>Expected dispatch date<input name="expected_dispatch_on" type="date" value="${esc(x.expected_dispatch_on||'')}"></label>
+    <label>QC photo<input type="file" accept="image/*" data-qc-file="dsp-${esc(x.id)}"></label>
+    <button class="small">Update dispatch task</button></form>`:`<p class="small muted">Status: ${esc(x.status)}</p>`}
+  </div>`).join('')}</div>`:'<p class="muted">No dispatch / QC tasks yet.</p>'}
+ <h3>Returns coming back to you</h3>
+ ${table(['Code','Piece','Qty','Reason','Tracking','Sent','Status','Your update'],
+  rets.map(x=>`<tr><td>${esc(x.code)}</td><td>${esc(x.piece_name)}<br><small>${esc(x.sku||'')}</small></td><td>${x.qty}</td>
+   <td>${esc(x.reason)}</td><td>${esc(x.tracking_ref||'—')}</td><td>${esc(x.sent_on||'')}</td><td>${esc(x.status)}</td>
+   <td>${!['Closed','Cancelled'].includes(x.status)?`<form data-return-form="${esc(x.id)}">
+    <select name="status">${PARTNER_RETURN_STATUSES.map(st=>`<option ${x.status===st?'selected':''}>${st}</option>`).join('')}</select>
+    <input name="qc_note" placeholder="QC note" value="${esc(x.qc_note||'')}">
+    <button class="small">Update</button></form>`:esc(x.qc_note||'')}</td></tr>`),
+  'No returns tracked yet.')}`;}
+
+
+const VIEWS={'Dashboard':viewDashboard,'Products':viewProducts,'Inventory':viewInventory,'Order Pipeline':viewPipeline,'Orders':viewOrders,'Sales Ledger':viewLedger,'Sales Report':viewReport,'Collections':viewCollections,'Accounting':viewAccounting,'Invoices':viewInvoices,'Reconcile':viewReconcile,'Partners':viewPartners,'Reorders':viewReorders,'Weaver Ledger':viewWeaver,'My Pieces':viewMyPieces,'Reorder Requests':viewMyReorders,'My Payments':viewMyPayments,'My Profile':viewMyProfile,'GST & Returns':viewGstReturns,'Audit Log':viewAudit,'Security':viewSecurity};
+function previewAsPartner(partnerId){
+ const w=partnerById(partnerId);if(!w)return;
+ previewingPartner=true;role='weaver';currentPartnerId=w.id;currentPartner=w;tab='My Pieces';
+ $('#who').textContent=(demo?'Demo · ':'')+'Previewing as '+w.name;render();}
+function exitPreview(){
+ previewingPartner=false;role='admin';currentPartnerId=null;currentPartner=null;tab='Partners';
+ $('#who').textContent=demo?'Demo mode (empty)':(user?.email||'');render();}
 function render(){
  renderTabs();$('#main').innerHTML=VIEWS[tab]();saveDB();
+ const exitBtn=$('#exit-preview');if(exitBtn)exitBtn.onclick=exitPreview;
+ if(tab==='My Pieces')$$('#main [data-my-edit]').forEach(b=>b.onclick=()=>myPieceForm(myProducts().find(x=>String(x.id)===b.dataset.myEdit)));
+ if(tab==='My Profile'){$('#profile-form').onsubmit=async e=>{e.preventDefault();
+   const name=new FormData(e.target).get('display_name');
+   const login=(DB.partner_users||[]).find(x=>String(x.partner_id)===String(currentPartnerId));
+   if(login)login.display_name=name;saveDB();audit('Updated display name');
+   if(!demo&&!previewingPartner){try{await dataFetch('/rpc/partner_update_profile',{method:'POST',body:JSON.stringify({p_display_name:name})})}catch(err){console.warn(err)}}
+   render();};}
+ if(tab==='Reorders'){
+  $('#place-reorder').onclick=()=>reorderForm();
+  $('#bulk-reorder').onclick=()=>bulkReorderForm();
+  $('#add-dispatch').onclick=()=>dispatchTaskForm();
+  $('#add-partner-return').onclick=partnerReturnForm;
+  $('#add-notice').onclick=announcementForm;
+  $$('#main [data-reorder]').forEach(b=>b.onclick=()=>reorderForm(DB.products.find(x=>String(x.id)===b.dataset.reorder)));
+  $$('#main [data-receive-reorder]').forEach(b=>b.onclick=()=>{
+   const r=(DB.reorder_requests||[]).find(x=>String(x.id)===b.dataset.receiveReorder);
+   if(r&&confirm('Mark '+r.code+' received? '+r.qty+' pieces will be added to stock.')){markReorderReceived(r);render();}});
+  $$('#main [data-cancel-reorder]').forEach(b=>b.onclick=()=>{
+   const r=(DB.reorder_requests||[]).find(x=>String(x.id)===b.dataset.cancelReorder);
+   if(r&&confirm('Cancel reorder '+r.code+'?')){updateReorderStatus(r,'Cancelled');render();}});
+  $$('#main [data-deactivate-notice]').forEach(b=>b.onclick=()=>{
+   const a=(DB.partner_announcements||[]).find(x=>String(x.id)===b.dataset.deactivateNotice);
+   if(a){a.active=false;audit('Announcement '+a.code+' deactivated');saveDB();pushOpsRow('partner_announcements',a);render();}});}
+ if(tab==='Reorder Requests'||tab==='My Pieces'){
+  $$('#main [data-qc-file]').forEach(inp=>inp.onchange=async()=>{
+   const file=inp.files&&inp.files[0];if(!file)return;
+   try{qcPhotoDraft[inp.dataset.qcFile]=await compressImageFile(file);
+    alert('QC photo attached — press Update to save it.');}
+   catch(err){alert(err.message||'Photo could not be read.');}});
+  $$('#main [data-reorder-form]').forEach(f=>f.onsubmit=e=>{e.preventDefault();
+   const r=myReorders().find(x=>String(x.id)===f.dataset.reorderForm);if(!r)return;
+   const d=Object.fromEntries(new FormData(f));
+   updateReorderStatus(r,d.status,d.expected_ready_on,d.response_note,
+    {expected_dispatch_on:d.expected_dispatch_on,qc_photo_url:qcPhotoDraft[r.id]||''});
+   delete qcPhotoDraft[r.id];render();});
+  $$('#main [data-accept-reorder]').forEach(b=>b.onclick=()=>{
+   const r=myReorders().find(x=>String(x.id)===b.dataset.acceptReorder);if(!r)return;
+   const f=b.closest('form'),d=f?Object.fromEntries(new FormData(f)):{};
+   updateReorderStatus(r,'Accepted',d.expected_ready_on,d.response_note,
+    {expected_dispatch_on:d.expected_dispatch_on,qc_photo_url:qcPhotoDraft[r.id]||''});
+   delete qcPhotoDraft[r.id];render();});
+  $$('#main [data-decline-reorder]').forEach(b=>b.onclick=()=>{
+   const r=myReorders().find(x=>String(x.id)===b.dataset.declineReorder);if(!r)return;
+   const f=b.closest('form'),d=f?Object.fromEntries(new FormData(f)):{};
+   if(confirm('Decline reorder '+r.code+'?')){updateReorderStatus(r,'Cancelled',null,d.response_note||'Declined by weaver');render();}});
+  $$('#main [data-dispatch-form]').forEach(f=>f.onsubmit=e=>{e.preventDefault();
+   const x=myDispatchTasks().find(y=>String(y.id)===f.dataset.dispatchForm);if(!x)return;
+   const d=Object.fromEntries(new FormData(f));
+   x.status=qcPhotoDraft['dsp-'+x.id]&&d.status==='QC pending'?'QC photo uploaded':d.status;
+   x.expected_dispatch_on=d.expected_dispatch_on||x.expected_dispatch_on;
+   if(qcPhotoDraft['dsp-'+x.id])x.qc_photo_url=qcPhotoDraft['dsp-'+x.id];
+   delete qcPhotoDraft['dsp-'+x.id];
+   audit('Dispatch/QC '+x.code+' -> '+x.status);saveDB();pushOpsRow('dispatch_tasks',x);render();});
+  $$('#main [data-return-form]').forEach(f=>f.onsubmit=e=>{e.preventDefault();
+   const x=myPartnerReturns().find(y=>String(y.id)===f.dataset.returnForm);if(!x)return;
+   const d=Object.fromEntries(new FormData(f));
+   x.status=d.status;x.qc_note=d.qc_note||'';
+   if(d.status==='Received by weaver'&&!x.received_on)x.received_on=today();
+   audit('Return to weaver '+x.code+' -> '+x.status);saveDB();pushOpsRow('partner_returns',x);render();});}
+ if(tab==='Partners'){
+  $('#add-partner').onclick=partnerForm;
+  $('#invite-partner').onclick=()=>inviteForm();
+  $('#add-payout').onclick=payoutForm;
+  $('#gen-payouts').onclick=generatePayouts;
+  $$('#main [data-invite]').forEach(b=>b.onclick=()=>inviteForm(b.dataset.invite));
+  $$('#main [data-preview]').forEach(b=>b.onclick=()=>previewAsPartner(b.dataset.preview));
+  $$('#main [data-bulk-reorder]').forEach(b=>b.onclick=()=>bulkReorderForm(b.dataset.bulkReorder));
+  $$('#main [data-copy-invite]').forEach(b=>b.onclick=()=>{const w=partnerById(b.dataset.copyInvite);
+   const text=inviteText(w,partnerLoginFor(w.id));
+   if(navigator.clipboard)navigator.clipboard.writeText(text);alert('Invite copied — send it to the weaver.');});
+  $$('#main [data-toggle-login]').forEach(b=>b.onclick=()=>{const login=partnerLoginFor(b.dataset.toggleLogin);
+   if(!login)return;login.status=login.status==='disabled'?'invited':'disabled';
+   audit('Weaver login '+login.status+': '+login.email);saveDB();pushPartnerUser(login);render();});
+  $$('#main [data-edit-payout]').forEach(b=>b.onclick=()=>payoutForm((DB.partner_payouts||[]).find(x=>String(x.id)===b.dataset.editPayout)));
+  $$('#main [data-record-payment]').forEach(b=>b.onclick=()=>recordPaymentForm((DB.partner_payouts||[]).find(x=>String(x.id)===b.dataset.recordPayment)));}
  if(tab==='Products'){productRows();$('#q').oninput=productRows;$('#f-status').onchange=productRows;
   $('#add-product').onclick=()=>productForm();$('#exp-products').onclick=()=>exportCSV('kamakshi-products.csv',productExportRows());
   $('#imp-products').onchange=async e=>{const rows=parseCSV(await e.target.files[0].text());rows.forEach(r=>{if(!r.sku||skuTaken(r.sku))r.sku=nextSku(r.weave||WEAVES[0]);bumpCounter(r.sku);DB.products.unshift({id:'p'+Date.now()+Math.random(),reserved:0,sold:0,status:'draft',...r,price:Number(r.price||0),stock:Number(r.stock||0)})});audit('Imported '+rows.length+' products CSV');saveDB();render()};}
@@ -520,12 +1303,14 @@ function render(){
      court:COURTS.includes(r.court)?r.court:COURTS[5],weave:WEAVES.includes(r.weave)?r.weave:WEAVES[0],
      zari:'Tested zari',status:'draft',gi:'Pending verification',handloom_mark:'Pending',photo_url:/^https?:\/\//i.test(r.photo_url||'')?r.photo_url:''});added++;}});
    audit(`Imported inventory CSV: ${updated} updated, ${added} added`);saveDB();render();};
+  $$('#main [data-reorder]').forEach(b=>b.onclick=()=>reorderForm(DB.products.find(x=>String(x.id)===b.dataset.reorder)));
   $$('#main [data-adj]').forEach(b=>b.onclick=()=>{const[id,d]=b.dataset.adj.split(':');
    const p=DB.products.find(x=>x.id===id);if(!p)return;
    const applied=Math.max(Number(d),-num(p.stock));if(!applied)return;
    p.stock=num(p.stock)+applied;recordStockAdjustment(p,applied,'Quick adjustment',p.weaver);
    saveDB();pushProduct(p);render()});}
  if(tab==='Order Pipeline'||tab==='Orders')$$('#main [data-order]').forEach(b=>b.onclick=()=>orderModal(DB.orders.find(o=>o.id===b.dataset.order)));
+ if(tab==='Orders')$$('#main [data-dispatch-order]').forEach(b=>b.onclick=()=>dispatchTaskForm(DB.orders.find(o=>String(o.id)===b.dataset.dispatchOrder)));
  if(tab==='Orders'){$('#exp-orders').onclick=()=>exportCSV('kamakshi-orders.csv',DB.orders);
   $('#add-order').onclick=()=>{if(!DB.products.length){alert('Add your first piece in Products before creating an order.');return}
    simpleForm('Add order',codeField('Order number','order')+
@@ -570,13 +1355,7 @@ function render(){
    audit('Payment '+code+' '+INR(d.amount)+' for '+d.order);saveDB();$('#modal').hidden=true;render()});
    var wire=wireCode('receipt');};}
  if(tab==='Weaver Ledger'){
-  $('#add-weaver').onclick=()=>{simpleForm('Add partner',codeField('Partner code','weaver')+
-   `<label>Name<input name="name" required></label><label>Type<select name="type"><option>Society</option><option>Weaver</option><option>Supplier</option></select></label>
-    <label>Place<input name="place" required></label><label>Terms<input name="terms" value="Consignment · payout T+7" required></label>`,d=>{
-   const code=wire.value();if(!wire.check()){$('#f-code').focus();return}bumpCounter(code);
-   DB.weavers.unshift({id:'w'+Date.now(),code,name:d.name,type:d.type,place:d.place,terms:d.terms,balance_due:0});
-   audit('Added partner '+code+' '+d.name);saveDB();$('#modal').hidden=true;render()});
-   var wire=wireCode('weaver');};
+  $('#add-weaver').onclick=partnerForm;
   $('#add-po').onclick=()=>{simpleForm('Add purchase order',codeField('PO number','po')+
    `<label>Supplier<input name="supplier" required></label><label>Item<input name="item" required></label>
     <label>Amount ₹<input name="amount" type="number" min="0" required></label>
@@ -653,22 +1432,169 @@ async function dataFetch(path,opts={}){
 }
 async function syncFromNeon(){
  if(demo)return;
+ const grab=async path=>{try{return await dataFetch(path)}catch(e){console.warn('sync',path,e);return null}};
  try{
-  const [prods,ords]=await Promise.all([
-    dataFetch('/products?select=*&order=sort_order.asc'),
-    dataFetch('/orders?select=*&order=order_date.desc')]);
-  DB.products=(prods||[]).filter(p=>!p.illustrative).map(p=>({...p,gi:p.gi_status}));
-  DB.orders=(ords||[]).filter(o=>!o.illustrative).map(o=>({...o,no:o.order_no,date:o.order_date,product:o.order_no,qty:1,payment:o.payment_method}));
-  await dataFetch('/audit_log',{method:'POST',body:JSON.stringify({actor:user?.email,action:'Portal data sync'})});
-  $('#sync-state').textContent='';
+  if(role==='weaver'){
+   // RLS returns only this partner's rows. Orders/customers/margins are
+   // never fetched in the weaver view.
+   const [prods,payouts,logins,partners,adjustments,settles,reorders,notices,dispatches,partnerReturns]=await Promise.all([
+    grab('/products?select=*&order=sort_order.asc'),
+    grab('/partner_payouts?select=*&order=due_on.asc'),
+    grab('/partner_users?select=*'),
+    grab('/weavers?select=*'),
+    grab('/stock_adjustments?select=*&order=created_at.desc&limit=50'),
+    grab('/settlements?select=id,partner_id,order_no,settled_on,status'),
+    grab('/reorder_requests?select=*&order=created_at.desc'),
+    grab('/partner_announcements?select=*&order=created_at.desc'),
+    grab('/dispatch_tasks?select=*&order=created_at.desc'),
+    grab('/partner_returns?select=*&order=created_at.desc')]);
+   if(prods)DB.products=prods.filter(x=>!x.illustrative).map(x=>({...x,gi:x.gi_status}));
+   if(payouts)DB.partner_payouts=payouts;
+   if(logins)DB.partner_users=logins;
+   if(partners&&partners.length){DB.weavers=partners;
+    currentPartner=partnerById(currentPartnerId)||currentPartner;}
+   if(adjustments)DB.stock_adjustments=adjustments.map(a=>({date:(a.created_at||'').slice(0,10),
+    sku:(a.reason||'').split(' · ')[0],product:'',delta:a.delta,reason:a.reason,
+    location:'',stock_after:'',actor:a.actor_email,partner_id:a.partner_id}));
+   if(settles)DB.settlements=settles.map(x=>({order:x.order_no,date:x.settled_on,...x}));
+   if(reorders)DB.reorder_requests=reorders;
+   if(notices)DB.partner_announcements=notices;
+   if(dispatches)DB.dispatch_tasks=dispatches;
+   if(partnerReturns)DB.partner_returns=partnerReturns;
+   DB.orders=[]; // never in weaver memory
+  }else{
+   const [prods,ords,partners,logins,payouts,adjustments,reorders,notices,dispatches,partnerReturns]=await Promise.all([
+    grab('/products?select=*&order=sort_order.asc'),
+    grab('/orders?select=*&order=order_date.desc'),
+    grab('/weavers?select=*'),
+    grab('/partner_users?select=*'),
+    grab('/partner_payouts?select=*&order=due_on.asc'),
+    grab('/stock_adjustments?select=*&order=created_at.desc&limit=100'),
+    grab('/reorder_requests?select=*&order=created_at.desc'),
+    grab('/partner_announcements?select=*&order=created_at.desc'),
+    grab('/dispatch_tasks?select=*&order=created_at.desc'),
+    grab('/partner_returns?select=*&order=created_at.desc')]);
+   if(prods)DB.products=prods.filter(x=>!x.illustrative).map(x=>({...x,gi:x.gi_status}));
+   if(ords)DB.orders=ords.filter(o=>!o.illustrative).map(o=>({...o,no:o.order_no,date:o.order_date,product:o.order_no,qty:1,payment:o.payment_method}));
+   if(partners)DB.weavers=partners;
+   if(logins)DB.partner_users=logins;
+   if(payouts)DB.partner_payouts=payouts;
+   if(reorders)DB.reorder_requests=reorders;
+   if(notices)DB.partner_announcements=notices;
+   if(dispatches)DB.dispatch_tasks=dispatches;
+   if(partnerReturns)DB.partner_returns=partnerReturns;
+   if(!reorders)$('#sync-state').textContent='Reorder/ops tables not found — re-run neon/weaver-login.sql, then refresh schema cache.';
+   if(adjustments&&adjustments.length)DB.stock_adjustments=adjustments.map(a=>({date:(a.created_at||'').slice(0,10),
+    sku:(a.reason||'').split(' · ')[0],product:'',delta:a.delta,reason:a.reason,
+    location:'',stock_after:'',actor:a.actor_email,partner_id:a.partner_id}));
+   if(!logins)$('#sync-state').textContent='Weaver login tables not found — run neon/weaver-login.sql in Neon, then refresh schema cache.';
+   await dataFetch('/audit_log',{method:'POST',body:JSON.stringify({actor:user?.email,action:'Portal data sync'})}).catch(()=>{});
+  }
+  if(role==='weaver'||DB.partner_users)$('#sync-state').textContent=$('#sync-state').textContent||'';
   render();
  }catch(err){$('#sync-state').textContent='Sync issue — tell Flint: '+(err.message||err);}
+}
+async function pushWeaver(w){
+ if(demo||role!=='admin')return;
+ const row={code:w.code||null,name:w.name,type:w.type,place:w.place,phone:w.phone||null,
+  email:w.email||null,terms:w.terms,balance_due:num(w.balance_due)};
+ try{const out=await dataFetch('/weavers?on_conflict=code',{method:'POST',
+   headers:{Prefer:'resolution=merge-duplicates,return=representation'},body:JSON.stringify(row)});
+  if(out&&out[0])w.id=out[0].id;}
+ catch(err){console.warn('Neon partner sync failed (run weaver-login.sql?)',err);
+  $('#sync-state').textContent='Partner saved locally — Neon sync needs neon/weaver-login.sql run first.';}
+}
+async function pushPartnerUser(login){
+ if(demo||role!=='admin')return;
+ if(!isUuid(login.partner_id)){alert('Invite saved locally. This partner is not in Neon yet — add/sync the partner first, then invite again.');return}
+ try{await dataFetch('/partner_users?on_conflict=email',{method:'POST',
+  headers:{Prefer:'resolution=merge-duplicates,return=minimal'},
+  body:JSON.stringify({email:login.email,partner_id:login.partner_id,
+   display_name:login.display_name||null,status:login.status||'invited'})});}
+ catch(err){alert('Invite saved locally, Neon sync failed: '+err.message+' — run neon/weaver-login.sql first.');}
+}
+async function pushPayout(row){
+ if(demo||role!=='admin'||!isUuid(row.partner_id))return;
+ applyBreakup(row);
+ const body={partner_id:row.partner_id,statement_no:row.statement_no||null,order_no:row.order_no||null,
+  sku:row.sku||null,piece_name:row.piece_name||null,qty:row.qty||1,amount:num(row.amount),
+  gross_amount:num(row.gross_amount),
+  deduction_return_rto:num(row.deduction_return_rto),deduction_damage_qc:num(row.deduction_damage_qc),
+  deduction_advance:num(row.deduction_advance),deduction_tds:num(row.deduction_tds),
+  paid_amount:num(row.paid_amount),
+  final_payment_amount:num(row.final_payment_amount)||null,final_payment_on:row.final_payment_on||null,
+  final_payment_method:row.final_payment_method||null,final_payment_reference:row.final_payment_reference||null,
+  last_payment_amount:num(row.last_payment_amount)||null,last_payment_on:row.last_payment_on||null,
+  last_payment_method:row.last_payment_method||null,last_payment_reference:row.last_payment_reference||null,
+  due_on:row.due_on||null,paid_on:row.paid_on||null,reference:row.reference||null,status:row.status||'Due'};
+ try{
+  if(isUuid(row.id))await dataFetch('/partner_payouts?id=eq.'+row.id,{method:'PATCH',body:JSON.stringify(body)});
+  else{const out=await dataFetch('/partner_payouts',{method:'POST',
+   headers:{Prefer:'return=representation'},body:JSON.stringify(body)});
+   if(out&&out[0])row.id=out[0].id;}
+ }catch(err){console.warn('Neon payout sync failed',err);}
+}
+const OPS_FIELDS={
+ reorder_requests:['code','partner_id','product_id','sku','piece_name','qty','needed_by','priority','note','status','expected_ready_on','expected_dispatch_on','qc_photo_url','response_note','requested_by','requested_on','accepted_on','dispatched_on','received_on','cancelled_on'],
+ partner_announcements:['code','partner_id','title','body','priority','expires_on','active','created_by'],
+ dispatch_tasks:['code','partner_id','order_no','piece_name','sku','qty','expected_dispatch_on','note','status','qc_photo_url'],
+ partner_returns:['code','partner_id','piece_name','sku','qty','reason','tracking_ref','sent_on','note','status','received_on','qc_note']};
+async function pushReorder(row){
+ if(demo||previewingPartner)return;
+ if(role==='weaver'){
+  if(!isUuid(row.id))return;
+  try{await dataFetch('/rpc/partner_update_reorder',{method:'POST',body:JSON.stringify({
+   p_id:row.id,p_status:row.status,p_expected_ready_on:row.expected_ready_on||null,
+   p_expected_dispatch_on:row.expected_dispatch_on||null,
+   p_qc_photo_url:row.qc_photo_url||null,p_response_note:row.response_note||null})});}
+  catch(err){alert('Reorder update could not sync: '+err.message);}
+  return;}
+ if(row.status==='Received'&&isUuid(row.id)){
+  try{await dataFetch('/rpc/admin_receive_reorder',{method:'POST',body:JSON.stringify({p_id:row.id})});return;}
+  catch(err){console.warn('admin_receive_reorder failed, falling back to patch',err);}}
+ pushOpsRow('reorder_requests',row);}
+async function pushOpsRow(table,row){
+ if(demo||previewingPartner)return;
+ // Weaver writes go through checked RPCs (own rows, status fields only).
+ if(role==='weaver'){
+  if(!isUuid(row.id))return;
+  try{
+   if(table==='dispatch_tasks')await dataFetch('/rpc/partner_update_dispatch',{method:'POST',body:JSON.stringify({
+    p_id:row.id,p_status:row.status,p_expected_dispatch_on:row.expected_dispatch_on||null,p_qc_photo_url:row.qc_photo_url||null})});
+   else if(table==='partner_returns')await dataFetch('/rpc/partner_update_return',{method:'POST',body:JSON.stringify({
+    p_id:row.id,p_status:row.status,p_qc_note:row.qc_note||null})});
+  }catch(err){alert('Update could not sync: '+err.message);}
+  return;}
+ if(role!=='admin')return;
+ const body={};
+ (OPS_FIELDS[table]||[]).forEach(k=>{let v=row[k];
+  if(['partner_id','product_id'].includes(k)&&!isUuid(v))v=null;
+  if(v===''&&['needed_by','expected_ready_on','expected_dispatch_on','expires_on','requested_on','accepted_on','dispatched_on','received_on','cancelled_on','sent_on'].includes(k))v=null;
+  body[k]=v===undefined?null:v;});
+ if(table==='reorder_requests'&&!body.partner_id){console.warn('Reorder not synced: partner not in Neon yet');return}
+ try{
+  if(isUuid(row.id))await dataFetch('/'+table+'?id=eq.'+row.id,{method:'PATCH',body:JSON.stringify(body)});
+  else{const out=await dataFetch('/'+table,{method:'POST',headers:{Prefer:'return=representation'},body:JSON.stringify(body)});
+   if(out&&out[0])row.id=out[0].id;}
+ }catch(err){console.warn('Neon '+table+' sync failed (re-run weaver-login.sql?)',err);
+  $('#sync-state').textContent='Ops item saved locally — Neon sync needs neon/weaver-login.sql re-run.';}}
+async function pushWeaverStock(p,photoUrl){
+ if(demo||previewingPartner)return;
+ if(!isUuid(p.id)){$('#sync-state').textContent='Stock saved locally — piece is not linked in Neon yet.';return}
+ try{await dataFetch('/rpc/partner_update_stock',{method:'POST',body:JSON.stringify({
+   p_product_id:p.id,p_stock:num(p.stock),p_available:p.weaver_available!==false,
+   p_photo_url:photoUrl||null,p_reason:'Weaver stock update',
+   p_in_weaving_qty:num(p.in_weaving_qty),p_ready_on:p.ready_on||null})});
+  $('#sync-state').textContent='';}
+ catch(err){alert('Stock update could not sync: '+err.message);}
 }
 async function pushProduct(p){
  if(demo)return;
  const row={sku:p.sku,name:p.name,price:p.price,compare_price:p.compare_price||null,court:p.court,weave:p.weave,
   fabric:p.fabric,zari:p.zari,border:p.border,colour:p.colour,stock:p.stock,reserved:p.reserved||0,sold:p.sold||0,
-  weaver:p.weaver,origin:p.origin,gi_status:p.gi||'Pending verification',handloom_mark:p.handloom_mark||'Pending',
+  weaver:p.weaver,partner_id:isUuid(p.partner_id)?p.partner_id:null,
+  weaver_available:p.weaver_available!==false,in_weaving_qty:num(p.in_weaving_qty),ready_on:p.ready_on||null,
+  origin:p.origin,gi_status:p.gi||'Pending verification',handloom_mark:p.handloom_mark||'Pending',
   photo_url:productImage(p)||null,featured_finest:!!p.featured_finest,featured_rail:!!p.featured_rail,featured_court:!!p.featured_court,status:p.status};
  try{await dataFetch('/products?on_conflict=sku',{method:'POST',headers:{Prefer:'resolution=merge-duplicates,return=minimal'},body:JSON.stringify(row)});}
  catch(err){alert('Saved locally, Neon sync failed: '+err.message);}
@@ -758,7 +1684,6 @@ async function validateSession(){
  if(!sess||!usr)throw new Error('No active session');
  if(sess.expiresAt&&new Date(sess.expiresAt).getTime()<=Date.now())
   throw new Error('Session expired');
- if(!allowlisted(usr.email))throw new Error('Not on admin allowlist');
  user=usr;
  if(sess.token)sessionToken=sess.token; // adopt rotated/refreshed token
  persistSession();
@@ -766,14 +1691,39 @@ async function validateSession(){
 }
 async function lock(msg){
  if(!demo){try{await authFetch('/sign-out',{method:'POST',body:'{}'})}catch(e){}}
- user=null;sessionToken='';refreshToken='';jwtCache={token:'',exp:0};otpPending=false;lastActivity=0;
+ user=null;role='admin';currentPartnerId=null;currentPartner=null;previewingPartner=false;
+ sessionToken='';refreshToken='';jwtCache={token:'',exp:0};otpPending=false;lastActivity=0;
  clearTimeout(idleTimer);clearTimeout(sessionRefreshTimer);clearTimeout(jwtRefreshTimer);
  clearStoredSession();
  $('#app').hidden=true;$('#login').hidden=false;setAuthMode('signin',msg||'');clearAuthFields();
 }
 $('#lock-btn').onclick=()=>{audit('Signed out / locked');lock('')}
-function enterApp(){ clearAuthFields();$('#login').hidden=true;$('#app').hidden=false;$('#boot').style.display='none';
- $('#who').textContent=demo?'Demo mode (empty)':(user?.email||'');
+/* Role routing: admin allowlist -> full portal. Otherwise the account must
+   match an invited partner_users row (exact email); partner_claim_login()
+   links the auth user on first login. No row / disabled = no access. */
+async function resolveRole(){
+ if(demo){role='admin';currentPartnerId=null;currentPartner=null;return true}
+ if(allowlisted(user?.email)){role='admin';currentPartnerId=null;currentPartner=null;tab='Dashboard';return true}
+ try{
+  const claimed=await dataFetch('/rpc/partner_claim_login',{method:'POST',headers:{Prefer:'return=representation'},body:'{}'});
+  const login=Array.isArray(claimed)?claimed[0]:claimed;
+  if(login&&login.partner_id&&login.status!=='disabled'){
+   role='weaver';currentPartnerId=login.partner_id;tab='My Pieces';
+   DB.partner_users=[login];
+   const partners=await dataFetch('/weavers?select=*').catch(()=>null);
+   if(partners)DB.weavers=partners;
+   currentPartner=partnerById(currentPartnerId)||{id:currentPartnerId,name:login.display_name||'Partner'};
+   return true;
+  }
+ }catch(err){console.warn('partner claim failed',err)}
+ return false;
+}
+async function enterApp(){
+ const ok=await resolveRole();
+ if(!ok){await lock('This account is not invited. Ask Kamakshi Handlooms to invite this exact email in the Partners module.');return}
+ clearAuthFields();$('#login').hidden=true;$('#app').hidden=false;$('#boot').style.display='none';
+ $('#who').textContent=demo?'Demo mode (empty)':
+  role==='weaver'?(currentPartner?.name||'Partner')+' · '+(user?.email||''):(user?.email||'');
  touchActivity();persistSession(); // persistSession no-ops in demo
  render();armIdle();armSessionRefresh();syncFromNeon(); }
 function allowlisted(email){
@@ -797,10 +1747,10 @@ function setAuthMode(mode,msg){
  $('#email').readOnly=mode==='verify';
  $('#resend-btn').hidden=mode!=='verify';
  $('#mfa-enrol').hidden=true;
- $('#login-btn').textContent=mode==='signup'?'Create admin account':mode==='verify'?'Verify email':'Sign in securely';
- $('#auth-toggle').textContent=mode==='signin'?'First time? Create admin account':'Already have the admin account? Sign in';
+  $('#login-btn').textContent=mode==='signup'?'Create account':mode==='verify'?'Verify email':'Sign in securely';
+ $('#auth-toggle').textContent=mode==='signin'?'First time? Create account (admin / invited weaver)':'Already have an account? Sign in';
  $('#mode-banner').textContent=demo?$('#mode-banner').textContent:
-   mode==='signup'?'Create the first admin account. Only the designated admin email is accepted here; database allowlist + RLS enforce access.':
+   mode==='signup'?'Create your account with the exact email Kamakshi Handlooms invited (admin or weaver). Accounts without an invite get no access — database RLS enforces this.':
    mode==='verify'?'Enter the 6-digit verification code emailed to you.':
    'Secure sign-in: password + emailed code required.';
  $('#mode-banner').hidden=!$('#mode-banner').textContent.trim();
@@ -825,13 +1775,12 @@ $('#login-form').onsubmit=async e=>{
  const btn=$('#login-btn');btn.disabled=true;
  try{
   if(authMode==='signup'){
-   if(!allowlisted(email)){$('#login-msg').textContent='Only the designated admin email can create the first admin account here. Other accounts have no portal access.';return}
    const name=$('#name').value.trim();
    if(!name){$('#login-msg').textContent='Enter your full name.';return}
    if(password.length<8){$('#login-msg').textContent='Use a password of at least 8 characters.';return}
    const d=await authFetch('/sign-up/email',{method:'POST',body:JSON.stringify({name,email,password})});
    if(d?.user?.emailVerified){
-    setAuthMode('signin','Admin account created. Sign in with your password; a code will be emailed as the second step.');
+    setAuthMode('signin','Account created. Sign in with your password; a code will be emailed as the second step.');
     $('#email').value=email;return;
    }
    setAuthMode('verify','Account created. Enter the 6-digit verification code emailed to '+email+'.');
@@ -851,22 +1800,20 @@ $('#login-form').onsubmit=async e=>{
    if(!code){$('#login-msg').textContent='Enter the 6-digit code emailed to you.';return}
    await authFetch('/email-otp/check-verification-otp',{method:'POST',body:JSON.stringify({email,otp:code,type:'sign-in'})});
    otpPending=false;$('#mfa-enrol').hidden=true;
-   audit('Admin sign-in (password + email code verified)');enterApp();return;
+   audit('Sign-in (password + email code verified)');enterApp();return;
   }
-  if(!allowlisted(email)){$('#login-msg').textContent='This account is not on the admin allowlist.';return}
   const d=await authFetch('/sign-in/email',{method:'POST',body:JSON.stringify({email,password})});
   user=d?.user||{email};
   // Memory only until the emailed code passes — enterApp() persists it.
   if(d?.token)sessionToken=d.token;
   refreshToken=d?.refreshToken||d?.refresh_token||d?.session?.refreshToken||'';
-  if(!allowlisted(user.email)){await lock('This account is not on the admin allowlist.');return}
   if(cfg.REQUIRE_EMAIL_OTP_STEPUP!==false){
    await authFetch('/email-otp/send-verification-otp',{method:'POST',body:JSON.stringify({email,type:'sign-in'})});
    otpPending=true;$('#totp-wrap').hidden=false;$('#mfa-enrol').hidden=false;
    $('#login-msg').textContent='Password accepted. Enter the 6-digit code emailed to '+email+', then press Sign in again.';
    return;
   }
-  audit('Admin sign-in (password only — step-up disabled in config)');enterApp();
+  audit('Sign-in (password only — step-up disabled in config)');enterApp();
  }catch(err){
   if(authMode==='signup')$('#login-msg').textContent='Account creation failed: '+(err.message||'check details and try again')+'. If the account already exists, use Sign in.';
   else if(authMode==='verify')$('#login-msg').textContent='Verification code invalid or expired. Use Resend verification code and try again.';
@@ -877,7 +1824,7 @@ $('#login-form').onsubmit=async e=>{
    setAuthMode('verify','This email is not verified yet. Enter the 6-digit verification code emailed to '+email+'.');
    $('#email').value=email;
   }
-  else $('#login-msg').textContent='Sign-in failed. Check email/password, trusted domain in Neon, and config URLs. First time? Use “Create admin account” below.';
+   else $('#login-msg').textContent='Sign-in failed. Check email/password, trusted domain in Neon, and config URLs. First time? Use “Create account” below with your invited email.';
  }finally{btn.disabled=false;}
 };
 $('#demo-btn').onclick=()=>{audit('Entered demo mode');enterApp();};
