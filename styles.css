@@ -51,3 +51,12 @@ footer{padding:1rem;text-align:center;color:var(--muted);font-size:.85rem}
 .hint{display:block;font-weight:400;color:#7a6a55;font-size:.8rem;line-height:1.45;margin-top:4px}
 .field-error{display:block;color:#a11;font-weight:600;font-size:.85rem;margin-top:4px}
 input[aria-invalid="true"]{border-color:#a11!important;outline-color:#a11}
+
+/* product picture upload + thumbnails */
+.thumb{width:56px;height:56px;object-fit:cover;border-radius:8px;border:1px solid var(--line);display:block;background:var(--cream)}
+.thumb-empty{display:grid;place-items:center;font-size:.65rem;color:var(--muted);text-align:center;padding:2px}
+.pic-field{margin:.9rem 0}.pic-label{display:block;margin-bottom:.35rem}
+.dropzone{border:2px dashed var(--gold);border-radius:12px;background:#fff;padding:1rem;text-align:center;cursor:pointer}
+.dropzone:hover,.dropzone:focus-visible{border-color:var(--maroon2);outline:none}
+.dropzone.dragging{background:var(--cream);border-color:var(--maroon)}
+.pic-preview{max-width:220px;max-height:220px;width:auto;height:auto;object-fit:contain;border-radius:10px;border:1px solid var(--line);background:var(--cream)}

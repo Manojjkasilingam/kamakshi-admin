@@ -100,7 +100,7 @@ const STAGES=['New','Confirmed','QC Photo Pending','Packed','Dispatched','In Tra
 
 /* ---------- clean accounts: NO demo numbers anywhere ---------- */
 const emptyDB=()=>({products:[],orders:[],payments:[],expenses:[],settlements:[],
- weavers:[],purchase_orders:[],grns:[],batches:[],invoices:[],returns:[],audit:[],
+ weavers:[],purchase_orders:[],grns:[],batches:[],invoices:[],returns:[],audit:[],stock_adjustments:[],
  settings:{margin_pct:30,gst_rate:5,payout_days:7,low_stock:3}});
 const seed=emptyDB();
 let DB;
@@ -149,6 +149,54 @@ $('#modal-close').onclick=closeModal;
 $('#modal').addEventListener('click',e=>{if(e.target.id==='modal')closeModal()});
 addEventListener('keydown',e=>{if(e.key==='Escape'&&!$('#modal').hidden)closeModal()});
 
+
+/* ---------- product picture upload ----------
+   Uploaded pictures are resized/compressed in the browser (max 1200px,
+   WebP where supported, JPEG fallback) and stored as a data URL in the
+   product's photo_url field, which syncs to Neon products.photo_url.
+   A plain image URL can be pasted instead. */
+function productImage(p){return p?.photo_url||p?.image||''}
+function thumbHtml(p,cls='thumb'){const src=productImage(p);
+ return src?`<img class="${cls}" src="${esc(src)}" alt="${esc(p.name||'Product picture')}" loading="lazy">`
+ :`<span class="${cls} thumb-empty" aria-hidden="true">No picture</span>`}
+function compressImageFile(file){
+ return new Promise((resolve,reject)=>{
+  if(!file||!/^image\//.test(file.type||'')){reject(new Error('Please choose an image file (JPG, PNG or WebP).'));return}
+  const url=URL.createObjectURL(file), img=new Image();
+  img.onload=()=>{try{
+    const max=1200, scale=Math.min(1,max/Math.max(img.naturalWidth||img.width,img.naturalHeight||img.height));
+    const w=Math.max(1,Math.round((img.naturalWidth||img.width)*scale));
+    const h=Math.max(1,Math.round((img.naturalHeight||img.height)*scale));
+    const canvas=document.createElement('canvas');canvas.width=w;canvas.height=h;
+    const ctx=canvas.getContext('2d');ctx.fillStyle='#fffaf0';ctx.fillRect(0,0,w,h);ctx.drawImage(img,0,0,w,h);
+    let out=canvas.toDataURL('image/webp',0.82);
+    if(!out.startsWith('data:image/webp'))out=canvas.toDataURL('image/jpeg',0.85);
+    URL.revokeObjectURL(url);resolve(out);
+   }catch(e){URL.revokeObjectURL(url);reject(e)}};
+  img.onerror=()=>{URL.revokeObjectURL(url);reject(new Error('That picture could not be read. Try a JPG or PNG.'))};
+  img.src=url;
+ });
+}
+function inventoryRows(){return DB.products.map(p=>({sku:p.sku,piece:p.name,stock:num(p.stock),reserved:num(p.reserved),
+ available:num(p.stock)-num(p.reserved),sold:num(p.sold),held_by:p.weaver||'',origin:p.origin||'',
+ status:p.status||'',alert:num(p.stock)<=DB.settings.low_stock?'Low stock':'OK'}))}
+function productExportRows(){return DB.products.map(p=>{const{photo_url,image,...rest}=p;
+ return{...rest,photo_url:/^https?:\/\//i.test(photo_url||image||'')?(photo_url||image):(photo_url||image?'uploaded picture (stored in portal)':'')}})}
+function recordStockAdjustment(p,delta,reason,location){
+ const adj={id:'sa'+Date.now()+Math.random(),date:today(),sku:p.sku,product:p.name,delta,reason:reason||'Manual adjustment',
+  location:location||p.weaver||'',stock_after:p.stock};
+ DB.stock_adjustments=DB.stock_adjustments||[];DB.stock_adjustments.unshift(adj);
+ audit(`Stock ${delta>0?'+':''}${delta} ${p.sku} — ${adj.reason}${adj.location?' @ '+adj.location:''}`);
+ pushStockAdjustment(p,adj);return adj;
+}
+async function pushStockAdjustment(p,adj){
+ if(demo)return;
+ try{await dataFetch('/stock_adjustments',{method:'POST',body:JSON.stringify({
+  product_id:/^[0-9a-f-]{36}$/i.test(p.id||'')?p.id:null,delta:adj.delta,
+  reason:`${adj.sku} · ${adj.reason}${adj.location?' @ '+adj.location:''}`})});}
+ catch(err){console.warn('Neon stock adjustment sync failed',err);}
+}
+
 /* ---------- modules ---------- */
 const TABS=['Dashboard','Products','Inventory','Order Pipeline','Orders','Sales Ledger','Sales Report','Collections','Accounting','Invoices','Reconcile','Weaver Ledger','GST & Returns','Audit Log','Security'];
 let tab='Dashboard';
@@ -186,8 +234,8 @@ function viewProducts(){
 function productRows(){
  const q=($('#q')?.value||'').toLowerCase(), st=$('#f-status')?.value||'';
  const rows=DB.products.filter(p=>(!st||p.status===st)&&(!q||JSON.stringify(p).toLowerCase().includes(q)));
- $('#product-list').innerHTML=table(['SKU','Piece','Price','Court','Weave','Zari (honest label)','Weaver / Origin','Stock','Status','Featured',''],
-  rows.map(p=>`<tr><td>${esc(p.sku)}</td><td><b>${esc(p.name)}</b><br><small>${esc(p.colour)} · ${esc(p.border)}</small></td>
+ $('#product-list').innerHTML=table(['Picture','SKU','Piece','Price','Court','Weave','Zari (honest label)','Weaver / Origin','Stock','Status','Featured',''],
+  rows.map(p=>`<tr><td>${thumbHtml(p)}</td><td>${esc(p.sku)}</td><td><b>${esc(p.name)}</b><br><small>${esc(p.colour)} · ${esc(p.border)}</small></td>
   <td>${INR(p.price)}<br><small><s>${INR(p.compare_price)}</s></small></td><td>${esc(p.court)}</td><td>${esc(p.weave)}</td><td>${esc(p.zari)}</td>
   <td>${esc(p.weaver)}<br><small>${esc(p.origin)} · GI: ${esc(p.gi)}</small></td><td>${p.stock}</td>
   <td><span class="tag ${p.status==='published'?'ok':p.status==='draft'?'warn':'bad'}">${esc(p.status)}</span></td>
@@ -209,6 +257,16 @@ function productForm(p={}){
  <label>Weave<select name="weave" id="pf-weave">${WEAVES.map(c=>`<option ${startWeave===c?'selected':''}>${c}</option>`).join('')}</select></label>
  <label>Zari (honest label)<select name="zari">${['Real zari (certified)','Tested zari','Imitation zari (labelled)','No zari'].map(c=>`<option ${p.zari===c?'selected':''}>${c}</option>`).join('')}</select></label>
  <label>Status<select name="status">${['draft','published','sold_out'].map(c=>`<option ${p.status===c?'selected':''}>${c}</option>`).join('')}</select></label>
+ <div class="pic-field"><span class="pic-label">Product picture</span>
+  <div id="pf-drop" class="dropzone" tabindex="0" role="button" aria-label="Upload product picture">
+   <div id="pf-preview">${productImage(p)?`<img class="pic-preview" src="${esc(productImage(p))}" alt="Product picture preview">`:'<span class="muted">No picture yet</span>'}</div>
+   <p class="small">Drag &amp; drop a picture here, or <b>click to choose a file</b>.<br>
+   <small class="hint">Resized automatically to max 1200px and compressed, so phone photos are fine.</small></p>
+   <input type="file" id="pf-file" accept="image/*" hidden>
+  </div>
+  <label>…or paste a picture URL<input name="photo_url" id="pf-photo-url" value="${esc(/^https?:\/\//i.test(productImage(p))?productImage(p):'')}" placeholder="https://…" autocomplete="off"></label>
+  <button type="button" class="small" id="pf-remove-pic" ${productImage(p)?'':'hidden'}>Remove picture</button>
+  <small class="field-error" id="pf-pic-error" role="alert" hidden></small></div>
  <label><input type="checkbox" name="featured_finest" ${p.featured_finest?'checked':''} style="width:auto"> Finest Pieces</label>
  <label><input type="checkbox" name="featured_rail" ${p.featured_rail?'checked':''} style="width:auto"> Royal Rail</label>
  <label><input type="checkbox" name="featured_court" ${p.featured_court?'checked':''} style="width:auto"> Six Courts</label>
@@ -232,21 +290,67 @@ function productForm(p={}){
   if(!skuTouched)skuInput.value=nextSku(weaveSelect.value,p.id);
   checkSku();
  });
+
+ // Picture upload: file picker + drag-drop + URL, with live preview.
+ let uploadedImage=/^data:/i.test(productImage(p))?productImage(p):'';
+ const drop=$('#pf-drop'),fileInput=$('#pf-file'),preview=$('#pf-preview'),
+       urlInput=$('#pf-photo-url'),removeBtn=$('#pf-remove-pic'),picError=$('#pf-pic-error');
+ const showPic=src=>{preview.innerHTML=src?`<img class="pic-preview" src="${esc(src)}" alt="Product picture preview">`:'<span class="muted">No picture yet</span>';
+  removeBtn.hidden=!src;};
+ const setPicError=msg=>{picError.textContent=msg||'';picError.hidden=!msg};
+ const handleFile=async file=>{if(!file)return;setPicError('');
+  try{uploadedImage=await compressImageFile(file);urlInput.value='';showPic(uploadedImage);}
+  catch(err){setPicError(err.message||'Picture upload failed.')}};
+ drop.addEventListener('click',e=>{if(e.target!==fileInput)fileInput.click()});
+ drop.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();fileInput.click()}});
+ fileInput.addEventListener('change',()=>{handleFile(fileInput.files&&fileInput.files[0]);fileInput.value=''});
+ ['dragenter','dragover'].forEach(ev=>drop.addEventListener(ev,e=>{e.preventDefault();drop.classList.add('dragging')}));
+ ['dragleave','drop'].forEach(ev=>drop.addEventListener(ev,e=>{e.preventDefault();drop.classList.remove('dragging')}));
+ drop.addEventListener('drop',e=>handleFile(e.dataTransfer&&e.dataTransfer.files&&e.dataTransfer.files[0]));
+ urlInput.addEventListener('input',()=>{const v=urlInput.value.trim();
+  if(v){uploadedImage='';showPic(v)}else showPic(uploadedImage)});
+ removeBtn.addEventListener('click',()=>{uploadedImage='';urlInput.value='';showPic('');setPicError('')});
  $('#pf').onsubmit=e=>{e.preventDefault();
   skuInput.value=skuInput.value.trim().toUpperCase();
   if(!checkSku()){skuInput.focus();return}
   const f=new FormData(e.target);const d=Object.fromEntries(f);
   ['price','compare_price','stock'].forEach(k=>d[k]=Number(d[k]));
   ['featured_finest','featured_rail','featured_court'].forEach(k=>d[k]=f.has(k));
+  d.photo_url=uploadedImage||String(d.photo_url||'').trim();delete d.image;
   if(p.id)Object.assign(p,d);else DB.products.unshift({id:'p'+Date.now(),reserved:0,sold:0,gi:'Pending verification',handloom_mark:'Pending',...d});
   audit((p.id?'Edited':'Added')+' product '+d.name);saveDB();pushProduct(p.id?p:DB.products[0]);$('#modal').hidden=true;render();};
 }
 function viewInventory(){
  return `<h2>Inventory — consignment stock held by partner</h2><p class="muted">Available = stock − reserved. Low-stock threshold: ${DB.settings.low_stock}.</p>
- ${table(['SKU','Piece','Stock','Reserved','Available','Sold','Held by','Alert','Adjust'],
- DB.products.map(p=>`<tr><td>${esc(p.sku)}</td><td>${esc(p.name)}</td><td>${p.stock}</td><td>${p.reserved||0}</td><td><b>${p.stock-(p.reserved||0)}</b></td><td>${p.sold||0}</td><td>${esc(p.weaver)}</td>
+ <div class="toolbar"><button class="small" id="inv-add-product">+ Add product</button>
+ <button class="small" id="inv-adjust">+ Add stock adjustment</button>
+ <button class="small" id="exp-inventory">Export CSV</button>
+ <label class="small">Import CSV <input type="file" id="imp-inventory" accept=".csv" style="width:auto"></label></div>
+ <p class="small muted">Import CSV columns: sku, stock (updates stock for matching SKUs; new SKUs are added as draft products with name/price if supplied).</p>
+ ${table(['Picture','SKU','Piece','Stock','Reserved','Available','Sold','Held by','Alert','Adjust'],
+ DB.products.map(p=>`<tr><td>${thumbHtml(p)}</td><td>${esc(p.sku)}</td><td>${esc(p.name)}</td><td>${p.stock}</td><td>${p.reserved||0}</td><td><b>${p.stock-(p.reserved||0)}</b></td><td>${p.sold||0}</td><td>${esc(p.weaver)}</td>
  <td>${p.stock<=DB.settings.low_stock?'<span class="tag bad">Low stock</span>':'<span class="tag ok">OK</span>'}</td>
- <td><button class="small" data-adj="${p.id}:1">+1</button> <button class="small" data-adj="${p.id}:-1">−1</button></td></tr>`),'No products yet — add your first piece')}`;
+ <td><button class="small" data-adj="${p.id}:1">+1</button> <button class="small" data-adj="${p.id}:-1">−1</button></td></tr>`),'No products yet — add your first piece')}
+ <h3>Recent stock adjustments</h3>
+ ${table(['Date','SKU','Piece','Change','Reason','Partner location','Stock after'],
+ (DB.stock_adjustments||[]).slice(0,20).map(a=>`<tr><td>${esc(a.date)}</td><td>${esc(a.sku)}</td><td>${esc(a.product)}</td><td>${a.delta>0?'+':''}${a.delta}</td><td>${esc(a.reason)}</td><td>${esc(a.location)}</td><td>${a.stock_after}</td></tr>`),
+ 'No stock adjustments yet.')}`;
+}
+function stockAdjustmentForm(){
+ if(!DB.products.length){alert('Add your first piece in Products before adjusting stock.');return}
+ simpleForm('Add stock adjustment',
+  `<label>Product<select name="product_id">${DB.products.map(p=>`<option value="${esc(p.id)}">${esc(p.name)} (${esc(p.sku)}) — stock ${p.stock}</option>`).join('')}</select></label>
+   <label>Quantity change (+ add / − remove)<input name="delta" type="number" step="1" value="1" required>
+   <small class="hint">Example: 10 when pieces arrive from the society, −2 for damaged/returned pieces.</small></label>
+   <label>Reason<select name="reason"><option>Stock received from partner</option><option>Stock count correction</option><option>Damaged / QC reject</option><option>Returned to partner</option><option>Customer return restocked</option><option>Other</option></select></label>
+   <label>Partner location<input name="location" placeholder="e.g. Kuthampully Society"></label>`,d=>{
+   const p=DB.products.find(x=>x.id===d.product_id);if(!p)return;
+   const delta=Math.trunc(Number(d.delta)||0);
+   if(!delta){alert('Enter a quantity change other than 0.');return}
+   const applied=Math.max(delta,-num(p.stock)); // never below zero
+   p.stock=num(p.stock)+applied;
+   recordStockAdjustment(p,applied,d.reason,String(d.location||'').trim()||p.weaver);
+   saveDB();pushProduct(p);$('#modal').hidden=true;render();});
 }
 function viewPipeline(){
  return `<h2>Order Pipeline</h2><p class="muted">16 stages · SLA: dispatch in 24–48h · payout T+7 after delivery + return window. Click an order to advance / view timeline.</p>
@@ -397,9 +501,30 @@ const VIEWS={'Dashboard':viewDashboard,'Products':viewProducts,'Inventory':viewI
 function render(){
  renderTabs();$('#main').innerHTML=VIEWS[tab]();saveDB();
  if(tab==='Products'){productRows();$('#q').oninput=productRows;$('#f-status').onchange=productRows;
-  $('#add-product').onclick=()=>productForm();$('#exp-products').onclick=()=>exportCSV('kamakshi-products.csv',DB.products);
+  $('#add-product').onclick=()=>productForm();$('#exp-products').onclick=()=>exportCSV('kamakshi-products.csv',productExportRows());
   $('#imp-products').onchange=async e=>{const rows=parseCSV(await e.target.files[0].text());rows.forEach(r=>{if(!r.sku||skuTaken(r.sku))r.sku=nextSku(r.weave||WEAVES[0]);bumpCounter(r.sku);DB.products.unshift({id:'p'+Date.now()+Math.random(),reserved:0,sold:0,status:'draft',...r,price:Number(r.price||0),stock:Number(r.stock||0)})});audit('Imported '+rows.length+' products CSV');saveDB();render()};}
- if(tab==='Inventory')$$('#main [data-adj]').forEach(b=>b.onclick=()=>{const[id,d]=b.dataset.adj.split(':');const p=DB.products.find(x=>x.id===id);p.stock=Math.max(0,p.stock+Number(d));audit(`Stock ${d>0?'+':''}${d} ${p.sku} (adjustment)`);saveDB();render()});
+ if(tab==='Inventory'){
+  $('#inv-add-product').onclick=()=>productForm();
+  $('#inv-adjust').onclick=()=>stockAdjustmentForm();
+  $('#exp-inventory').onclick=()=>exportCSV('kamakshi-inventory.csv',inventoryRows());
+  $('#imp-inventory').onchange=async e=>{const file=e.target.files&&e.target.files[0];if(!file)return;
+   const rows=parseCSV(await file.text());let updated=0,added=0;
+   rows.forEach(r=>{const sku=String(r.sku||'').trim();if(!sku)return;
+    const stock=Math.max(0,Math.trunc(Number(r.stock)||0));
+    const existing=DB.products.find(x=>String(x.sku).toLowerCase()===sku.toLowerCase());
+    if(existing){const delta=stock-num(existing.stock);existing.stock=stock;
+     if(delta)recordStockAdjustment(existing,delta,'Inventory CSV import',existing.weaver);updated++;}
+    else{DB.products.unshift({id:'p'+Date.now()+Math.random(),sku:sku.toUpperCase(),name:r.piece||r.name||sku,
+     price:Number(r.price||0),compare_price:Number(r.compare_price||0),colour:r.colour||'',border:r.border||'',
+     fabric:r.fabric||'Cotton',weaver:r.held_by||r.weaver||'',origin:r.origin||'',stock,reserved:0,sold:0,
+     court:COURTS.includes(r.court)?r.court:COURTS[5],weave:WEAVES.includes(r.weave)?r.weave:WEAVES[0],
+     zari:'Tested zari',status:'draft',gi:'Pending verification',handloom_mark:'Pending',photo_url:/^https?:\/\//i.test(r.photo_url||'')?r.photo_url:''});added++;}});
+   audit(`Imported inventory CSV: ${updated} updated, ${added} added`);saveDB();render();};
+  $$('#main [data-adj]').forEach(b=>b.onclick=()=>{const[id,d]=b.dataset.adj.split(':');
+   const p=DB.products.find(x=>x.id===id);if(!p)return;
+   const applied=Math.max(Number(d),-num(p.stock));if(!applied)return;
+   p.stock=num(p.stock)+applied;recordStockAdjustment(p,applied,'Quick adjustment',p.weaver);
+   saveDB();pushProduct(p);render()});}
  if(tab==='Order Pipeline'||tab==='Orders')$$('#main [data-order]').forEach(b=>b.onclick=()=>orderModal(DB.orders.find(o=>o.id===b.dataset.order)));
  if(tab==='Orders'){$('#exp-orders').onclick=()=>exportCSV('kamakshi-orders.csv',DB.orders);
   $('#add-order').onclick=()=>{if(!DB.products.length){alert('Add your first piece in Products before creating an order.');return}
@@ -544,7 +669,7 @@ async function pushProduct(p){
  const row={sku:p.sku,name:p.name,price:p.price,compare_price:p.compare_price||null,court:p.court,weave:p.weave,
   fabric:p.fabric,zari:p.zari,border:p.border,colour:p.colour,stock:p.stock,reserved:p.reserved||0,sold:p.sold||0,
   weaver:p.weaver,origin:p.origin,gi_status:p.gi||'Pending verification',handloom_mark:p.handloom_mark||'Pending',
-  featured_finest:!!p.featured_finest,featured_rail:!!p.featured_rail,featured_court:!!p.featured_court,status:p.status};
+  photo_url:productImage(p)||null,featured_finest:!!p.featured_finest,featured_rail:!!p.featured_rail,featured_court:!!p.featured_court,status:p.status};
  try{await dataFetch('/products?on_conflict=sku',{method:'POST',headers:{Prefer:'resolution=merge-duplicates,return=minimal'},body:JSON.stringify(row)});}
  catch(err){alert('Saved locally, Neon sync failed: '+err.message);}
 }
