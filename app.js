@@ -464,8 +464,7 @@ function productForm(p={}){
  <div class="pic-field"><span class="pic-label">Product picture</span>
   <div id="pf-drop" class="dropzone" tabindex="0" role="button" aria-label="Upload product picture">
    <div id="pf-preview">${productImage(p)?`<img class="pic-preview" src="${esc(productImage(p))}" alt="Product picture preview">`:'<span class="muted">No picture yet</span>'}</div>
-   <p class="small">Drag &amp; drop a picture here, or <b>click to choose a file</b>.<br>
-   <small class="hint">Resized automatically to max 1200px and compressed, so phone photos are fine.</small></p>
+   <p class="small">Drag &amp; drop a picture here, or <b>click to choose a file</b>.</p>
    <input type="file" id="pf-file" accept="image/*" hidden>
   </div>
   <label>…or paste a picture URL<input name="photo_url" id="pf-photo-url" value="${esc(/^https?:\/\//i.test(productImage(p))?productImage(p):'')}" placeholder="https://…" autocomplete="off"></label>
@@ -527,8 +526,7 @@ function productForm(p={}){
   audit((p.id?'Edited':'Added')+' product '+d.name);saveDB();pushProduct(p.id?p:DB.products[0]);$('#modal').hidden=true;render();};
 }
 function viewInventory(){
- return `<h2>Inventory — consignment stock held by partner</h2><p class="muted">Available = stock − reserved. Low-stock threshold: ${DB.settings.low_stock}.</p>
- <div class="toolbar"><button class="small" id="inv-add-product">+ Add product</button>
+ return `<h2>Inventory — consignment stock held by partner</h2><div class="toolbar"><button class="small" id="inv-add-product">+ Add product</button>
  <button class="small" id="inv-adjust">+ Add stock adjustment</button>
  <button class="small" id="exp-inventory">Export CSV</button>
  <label class="small">Import CSV <input type="file" id="imp-inventory" accept=".csv" style="width:auto"></label></div>
@@ -559,8 +557,7 @@ function stockAdjustmentForm(){
    saveDB();pushProduct(p);$('#modal').hidden=true;render();});
 }
 function viewPipeline(){
- return `<h2>Order Pipeline</h2><p class="muted">16 stages · SLA: dispatch in 24–48h · payout T+7 after delivery + return window. Click an order to advance / view timeline.</p>
- <h3>Exceptions</h3>${table(['Type','Detail'],exceptions().map(e=>`<tr><td>${esc(e[0])}</td><td>${esc(e[1])}</td></tr>`),'No exceptions — all clear.')}
+ return `<h2>Order Pipeline</h2><h3>Exceptions</h3>${table(['Type','Detail'],exceptions().map(e=>`<tr><td>${esc(e[0])}</td><td>${esc(e[1])}</td></tr>`),'No exceptions — all clear.')}
  ${DB.orders.length?'':'<p class="muted">No orders yet.</p>'}<div class="kanban">${STAGES.map(st=>`<div class="col"><b>${st}</b> (${DB.orders.filter(o=>o.stage===st).length})
   ${DB.orders.filter(o=>o.stage===st).map(o=>`<div class="order"><b>${esc(o.no)}</b><br>${esc(o.product)}<br>${INR(orderMath(o).net)} · ${esc(o.payment)}<br><small>${esc(o.customer)} · ${esc(o.date)}${o.awb?'<br>AWB '+esc(o.awb):''}</small><br><button class="small" data-order="${o.id}">Open / advance</button></div>`).join('')}</div>`).join('')}</div>`;
 }
@@ -574,7 +571,7 @@ function orderModal(o){
  <label>AWB / tracking<input id="o-awb" value="${esc(o.awb||'')}"></label>
  <label>Payment status<select id="o-pay">${['Pending','Paid','Refunded'].map(s=>`<option ${o.payment_status===s?'selected':''}>${s}</option>`).join('')}</select></label>
  <button class="gold" id="o-save">Save order update</button>
- <h4>Timeline</h4><p class="small">Order placed ${esc(o.date)} → current stage: <b>${esc(o.stage)}</b>. Every stage change is written to the Audit Log${demo?' (demo)':' and order_events table'}.</p>`);
+ <h4>Timeline</h4><p class="small">Order placed ${esc(o.date)} → current stage: <b>${esc(o.stage)}</b></p>`);
  $('#o-save').onclick=()=>{o.stage=$('#o-stage').value;o.courier=$('#o-courier').value;o.awb=$('#o-awb').value;o.payment_status=$('#o-pay').value;
   audit(`Order ${o.no} → ${o.stage}`);saveDB();pushOrderStage(o);$('#modal').hidden=true;render();};
 }
@@ -585,8 +582,7 @@ function viewOrders(){
 }
 function viewLedger(){
  const rows=DB.orders.map(o=>{const m=orderMath(o);return{o,m}});
- return `<h2>Sales Ledger</h2><p class="muted">CM1 = taxable (ex-GST) − weaver cost. CM2 = CM1 − fees. GST is never counted as margin.</p>
- <div class="toolbar"><button class="small" id="exp-ledger">Export CSV</button></div>
+ return `<h2>Sales Ledger</h2><div class="toolbar"><button class="small" id="exp-ledger">Export CSV</button></div>
  ${table(['Order','Date','Channel','Gross','Discount','Shipping','Taxable','GST','Net','Weaver cost','Fees','CM1','CM2','Payment','Settlement'],
  rows.map(({o,m})=>`<tr><td>${esc(o.no)}</td><td>${esc(o.date)}</td><td>${esc(o.channel)}</td><td>${INR(o.gross)}</td><td>${INR(o.discount)}</td><td>${INR(o.shipping)}</td><td>${INR(m.taxable)}</td><td>${INR(m.gst)}</td><td><b>${INR(m.net)}</b></td><td>${INR(o.weaver_cost)}</td><td>${INR(o.fees)}</td><td>${INR(m.cm1)}</td><td><b>${INR(m.cm2)}</b></td><td>${esc(o.payment_status)}</td><td>${DB.settlements.some(s=>s.order===o.no)?'Matched':'Pending'}</td></tr>`),'No sales yet — ledger is empty.')}
  <p><b>Totals:</b> Net ${INR(sum(rows,r=>r.m.net))} · GST ${INR(sum(rows,r=>r.m.gst))} · CM2 ${INR(sum(rows,r=>r.m.cm2))}</p>`;
@@ -627,12 +623,11 @@ function viewAccounting(){
  <div class="card">Profit estimate<b>${INR(cm2-exp)}</b>CM2 − expenses</div></div>
  <h3>Expenses</h3><div class="toolbar"><button class="small" id="add-expense">+ Add expense</button><button class="small" id="exp-acc">Export ledger CSV</button></div>
  ${table(['Voucher','Date','Head','Amount'],DB.expenses.map(e=>`<tr><td>${esc(e.no||'—')}</td><td>${esc(e.date)}</td><td>${esc(e.head)}</td><td>${INR(e.amount)}</td></tr>`),'No expenses recorded yet.')}
- <h3>Settings</h3><p>Margin floor ${DB.settings.margin_pct}% · GST ${DB.settings.gst_rate}% · Payout T+${DB.settings.payout_days} · Low stock ≤ ${DB.settings.low_stock} <span class="muted">(editable in DB settings table when live)</span></p>`;
+ <h3>Settings</h3><p>Margin floor ${DB.settings.margin_pct}% · GST ${DB.settings.gst_rate}% · Payout T+${DB.settings.payout_days} · Low stock ≤ ${DB.settings.low_stock}</p>`;
 }
 function amountWords(n){return INR(n)+' only (amount in words to be finalised with CA-approved format at launch)'}
 function viewInvoices(){
- return `<h2>Invoicing & Billing</h2><p class="muted">GST tax invoice / proforma / credit note / delivery challan / weaver payout statement / receipt. Seller GSTIN + IRN fields are placeholders until registration — do not issue live tax invoices until CA confirms.</p>
- <div class="toolbar"><select id="inv-order">${DB.orders.length?DB.orders.map(o=>`<option value="${o.id}">${esc(o.no)} — ${esc(o.customer)}</option>`).join(''):'<option value="">No orders yet</option>'}</select>
+ return `<h2>Invoicing & Billing</h2><div class="toolbar"><select id="inv-order">${DB.orders.length?DB.orders.map(o=>`<option value="${o.id}">${esc(o.no)} — ${esc(o.customer)}</option>`).join(''):'<option value="">No orders yet</option>'}</select>
  <select id="inv-type"><option>Tax Invoice</option><option>Quotation</option><option>Proforma</option><option>Credit Note</option><option>Debit Note</option><option>Delivery Challan</option><option>Weaver Payout Statement</option><option>Payment Receipt</option></select>
  <label>Document no.<input id="inv-no" value="${nextCode('invoice')}" autocomplete="off" spellcheck="false" style="width:170px"></label>
  <button class="small" id="gen-inv">Generate & print</button>
@@ -665,16 +660,14 @@ function generateInvoice(){
  <script>window.print()<\/script></body></html>`);w.document.close();render();
 }
 function viewReconcile(){
- return `<h2>Settlement Reconciliation</h2><p class="muted">Order → payment → settlement → bank. Fees, GST on fees, TCS/TDS, short/excess and unmatched ageing.</p>
- <div class="toolbar"><button class="small" id="add-settle">+ Add settlement</button><button class="small" id="exp-settle">Export CSV</button>
+ return `<h2>Settlement Reconciliation</h2><div class="toolbar"><button class="small" id="add-settle">+ Add settlement</button><button class="small" id="exp-settle">Export CSV</button>
  <label class="small">Import settlement CSV <input type="file" id="imp-settle" accept=".csv" style="width:auto"></label></div>
  ${table(['Ref','Date','Source','Order','Gross','Fees','GST on fees','TCS','Net credited','UTR','Status'],
  DB.settlements.map(s=>`<tr><td>${esc(s.ref||'—')}</td><td>${esc(s.date)}</td><td>${esc(s.source)}</td><td>${esc(s.order)}</td><td>${INR(s.gross)}</td><td>${INR(s.fees)}</td><td>${INR(s.gst_on_fees)}</td><td>${INR(s.tcs)}</td><td><b>${INR(s.net)}</b></td><td>${esc(s.utr||'—')}</td><td><span class="tag ${s.status==='Matched'?'ok':'warn'}">${esc(s.status)}</span></td></tr>`),'No settlements yet.')}
  <h3>Unmatched orders (no settlement yet)</h3>${table(['Order','Net','Payment'],DB.orders.filter(o=>!DB.settlements.some(s=>s.order===o.no)).map(o=>`<tr><td>${esc(o.no)}</td><td>${INR(orderMath(o).net)}</td><td>${esc(o.payment)}/${esc(o.payment_status)}</td></tr>`),'Nothing unmatched.')}`;
 }
 function viewWeaver(){
- return `<h2>Weaver / Society Ledger</h2><p class="muted">Consignment partners, PO → GRN → supplier invoice three-way match, advances, payables ageing, payout statements.</p>
- <div class="toolbar"><button class="small" id="add-weaver">+ Add partner</button><button class="small" id="add-po">+ Add purchase order</button><button class="small" id="add-grn">+ Add GRN (goods received)</button></div>
+ return `<h2>Weaver / Society Ledger</h2><div class="toolbar"><button class="small" id="add-weaver">+ Add partner</button><button class="small" id="add-po">+ Add purchase order</button><button class="small" id="add-grn">+ Add GRN (goods received)</button></div>
  ${table(['Code','Partner','Type','Place','Terms','Balance due'],DB.weavers.map(w=>`<tr><td>${esc(w.code||'—')}</td><td>${esc(w.name)}</td><td>${esc(w.type)}</td><td>${esc(w.place)}</td><td>${esc(w.terms)}</td><td><b>${INR(w.balance_due)}</b></td></tr>`),'No weaver / society partners yet.')}
  <h3>Purchase orders</h3>${table(['PO','Supplier','Item','Amount','Status'],DB.purchase_orders.map(p=>`<tr><td>${esc(p.no)}</td><td>${esc(p.supplier)}</td><td>${esc(p.item)}</td><td>${INR(p.amount)}</td><td>${esc(p.status)}</td></tr>`),'No purchase orders yet.')}
  <h3>Goods received (GRN)</h3>${table(['GRN','Date','Against PO','Supplier','Item','Qty','QC'],(DB.grns||[]).map(g=>`<tr><td>${esc(g.no)}</td><td>${esc(g.date)}</td><td>${esc(g.po||'—')}</td><td>${esc(g.supplier)}</td><td>${esc(g.item)}</td><td>${esc(g.qty)}</td><td>${esc(g.qc)}</td></tr>`),'No goods received yet.')}`;
@@ -687,12 +680,10 @@ function viewGstReturns(){
  <div class="card">TCS in settlements<b>${INR(sum(DB.settlements,s=>s.tcs))}</b></div></div>
  <div class="toolbar"><button class="small" id="add-return">+ Add return / RTO</button><button class="small" id="add-batch">+ Add batch / lot</button></div>
  <h3>Returns / RTO QC</h3>${table(['Reference','Order','Reason','QC grade','Status'],DB.returns.map(r=>`<tr><td>${esc(r.ref||'—')}</td><td>${esc(r.order)}</td><td>${esc(r.reason)}</td><td>${esc(r.qc_grade)}</td><td>${esc(r.status)}</td></tr>`),'No returns yet.')}
- <h3>Batches / lots</h3>${table(['Batch code','Date','SKU','Supplier','Qty'],(DB.batches||[]).map(b=>`<tr><td>${esc(b.code)}</td><td>${esc(b.date)}</td><td>${esc(b.sku)}</td><td>${esc(b.supplier)}</td><td>${esc(b.qty)}</td></tr>`),'No batches yet.')}
- <p class="muted">Batch/lot traceability: supplier → batch → SKU → order. GST filing figures must be reconciled with your CA — this portal is an operations record, not a filing.</p>`;
+ <h3>Batches / lots</h3>${table(['Batch code','Date','SKU','Supplier','Qty'],(DB.batches||[]).map(b=>`<tr><td>${esc(b.code)}</td><td>${esc(b.date)}</td><td>${esc(b.sku)}</td><td>${esc(b.supplier)}</td><td>${esc(b.qty)}</td></tr>`),'No batches yet.')}`;
 }
 function viewAudit(){
- return `<h2>Audit Log</h2><p class="muted">Every login, edit, export and stage change. In live mode this table is append-only (no update/delete policies).</p>
- ${table(['When','Actor','Action'],DB.audit.map(a=>`<tr><td>${esc(new Date(a.at).toLocaleString('en-IN'))}</td><td>${esc(a.actor)}</td><td>${esc(a.action)}</td></tr>`),'No audit entries yet.')}`;
+ return `<h2>Audit Log</h2>${table(['When','Actor','Action'],DB.audit.map(a=>`<tr><td>${esc(new Date(a.at).toLocaleString('en-IN'))}</td><td>${esc(a.actor)}</td><td>${esc(a.action)}</td></tr>`),'No audit entries yet.')}`;
 }
 function viewSecurity(){
  return `<h2>Security</h2><div class="grid2">
@@ -720,7 +711,6 @@ function inviteText(partner,login){
 function viewPartners(){
  const updates=(DB.stock_adjustments||[]).filter(a=>a.partner_id||(a.actor&&a.actor!==(user?.email||''))).slice(0,20);
  return `<h2>Partners — Weaver / Society Logins</h2>
- <p class="muted">Invite a partner with their login email. They create their account with <b>exactly that email</b>, verify the emailed code, and then see only their own pieces, stock and payments. Disable a login to cut access immediately.</p>
  <div class="toolbar"><button class="small" id="add-partner">+ Add partner</button>
  <button class="small" id="invite-partner">+ Invite weaver login</button>
  <button class="small" id="add-payout">+ Add payout / settlement</button>
@@ -812,7 +802,6 @@ function payoutForm(existing){
    <label>Less: Damage / QC ₹<input name="deduction_damage_qc" type="number" min="0" step="0.01" value="${b?b.damage_qc:0}"></label>
    <label>Less: Advance adjusted ₹<input name="deduction_advance" type="number" min="0" step="0.01" value="${b?b.advance:0}"></label>
    <label>Less: TDS ₹<input name="deduction_tds" type="number" min="0" step="0.01" value="${b?b.tds:0}"></label>
-   <p class="muted">Net payable = gross − deductions. Balance due = net payable − paid so far. Both are calculated automatically.</p>
    <label>Paid so far ₹<input name="paid_amount" type="number" min="0" step="0.01" value="${b?b.paid:0}"></label>
    <label>Due date (T+7)<input name="due_on" type="date" value="${val(x.due_on,today())}"></label>
    <label>Status<select name="status">${['Upcoming','Due','Partially paid','Paid','On hold'].map(st=>`<option ${b&&b.status===st?'selected':(!b&&st==='Due'?'selected':'')}>${st}</option>`).join('')}</select>
@@ -893,7 +882,6 @@ function previewBanner(){return previewingPartner?
 function viewMyPieces(){
  const pieces=myProducts();
  return `<h2>My Pieces</h2>${previewBanner()}
- <p class="muted">${esc(currentPartner?.name||'')} · Update stock quantity and availability for your pieces. Kamakshi Handlooms manages pricing and publishing.</p>
  <div class="cards">
   <div class="card">My pieces<b>${pieces.length}</b></div>
   <div class="card">Pieces in stock<b>${sum(pieces,p=>p.stock)}</b></div>
@@ -949,7 +937,6 @@ function viewMyPayments(){
  const next=open[0];
  const statements=[...new Set(rows.map(r=>r.x.statement_no).filter(Boolean))];
  return `<h2>My Payments & Settlements</h2>${previewBanner()}
- <p class="muted">Payout is T+${DB.settings.payout_days} after delivery + return window. Every amount below shows its full breakup: gross piece value, deductions, net payable, paid so far and balance due.</p>
  <div class="cards">
   <div class="card">Total earned<b>${INR(totalEarned)}</b>net payable, all statements</div>
   <div class="card">Paid to you<b>${INR(totalPaid)}</b>${rows.filter(r=>r.b.paid>0).length} statement(s) with payment</div>
@@ -996,8 +983,7 @@ function reorderForm(product){
  const open=openReorderFor(p.id);
  simpleForm('Place reorder request',
   `<label>Piece<select name="product_id" id="ro-product">${DB.products.map(x=>`<option value="${esc(x.id)}" ${String(x.id)===String(p.id)?'selected':''}>${esc(x.name)} (${esc(x.sku)}) — stock ${num(x.stock)}${num(x.stock)<=DB.settings.low_stock?' · LOW':''}</option>`).join('')}</select></label>
-   <label>Weaver / society<select name="partner_id" id="ro-partner">${DB.weavers.map(w=>`<option value="${esc(w.id)}" ${String(partnerIdForProduct(p)||'')===String(w.id)?'selected':''}>${esc(w.name)}</option>`).join('')}</select>
-   <small class="hint">This request appears in that weaver's login under Reorder Requests.</small></label>
+   <label>Weaver / society<select name="partner_id" id="ro-partner">${DB.weavers.map(w=>`<option value="${esc(w.id)}" ${String(partnerIdForProduct(p)||'')===String(w.id)?'selected':''}>${esc(w.name)}</option>`).join('')}</select></label>
    ${open?`<p class="banner">Open reorder already exists for this piece: ${esc(open.code)} · ${open.qty} pcs · ${esc(open.status)}. Placing another is allowed if you need more.</p>`:''}
    <label>Quantity needed<input name="qty" type="number" min="1" step="1" required value="${suggestedReorderQty(p)}">
    <small class="hint">Suggested from low-stock threshold (${DB.settings.low_stock}) — edit freely.</small></label>
@@ -1086,7 +1072,6 @@ function viewReorders(){
  const open=reqs.filter(r=>REORDER_OPEN.includes(r.status));
  const overdue=open.filter(r=>r.needed_by&&r.needed_by<today());
  return `<h2>Reorders & Weaver Ops</h2>
- <p class="muted">Low-stock auto-alert list, reorder requests reflected in weaver logins, dispatch/QC tasks, returns to weaver, notices and payout calendar. No margins anywhere here.</p>
  <div class="cards">
   <div class="card">Low-stock alerts<b>${low.length}</b>stock ≤ ${DB.settings.low_stock}</div>
   <div class="card">Open reorders<b>${open.length}</b>${reqs.filter(r=>r.status==='Requested').length} awaiting weaver</div>
@@ -1147,7 +1132,6 @@ function viewMyReorders(){
  const reqs=myReorders(), tasks=myDispatchTasks(), rets=myPartnerReturns();
  const open=reqs.filter(r=>REORDER_OPEN.includes(r.status));
  return `<h2>Reorder Requests</h2>${previewBanner()}
- <p class="muted">Requests from Kamakshi Handlooms for your pieces. Accept, give expected ready + dispatch dates, upload QC photo before dispatch, and update progress.</p>
  <div class="cards">
   <div class="card">New requests<b>${reqs.filter(r=>r.status==='Requested').length}</b>waiting for your response</div>
   <div class="card">Open requests<b>${open.length}</b></div>
