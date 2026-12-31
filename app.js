@@ -29,6 +29,11 @@ function skuTaken(sku,excludeId){
  const v=String(sku||'').trim().toLowerCase();
  return (DB.products||[]).some(x=>x.id!==excludeId&&String(x.sku||'').trim().toLowerCase()===v);
 }
+const slugify=x=>String(x||'').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-+|-+$/g,'');
+function slugTaken(slug,excludeId){const v=slugify(slug);
+ return (DB.products||[]).some(x=>x.id!==excludeId&&slugify(x.slug||x.sku)===v)}
+function galleryOf(p){let g=p?.gallery_urls;try{g=typeof g==='string'?JSON.parse(g||'[]'):g}catch(e){g=String(g||'').split('|')}
+ return (Array.isArray(g)?g:[]).filter(u=>typeof u==='string'&&u)}
 /* ---------- auto-generated document codes ----------
    Every code is PREFIX-YEAR-SEQUENCE (INV-2027-0001). Sequence is the max
    of existing records and a persisted counter, so deleting a record does
@@ -185,8 +190,11 @@ function compressImageFile(file){
 function inventoryRows(){return DB.products.map(p=>({sku:p.sku,piece:p.name,stock:num(p.stock),reserved:num(p.reserved),
  available:num(p.stock)-num(p.reserved),sold:num(p.sold),held_by:p.weaver||'',origin:p.origin||'',
  status:p.status||'',alert:num(p.stock)<=DB.settings.low_stock?'Low stock':'OK'}))}
-function productExportRows(){return DB.products.map(p=>{const{photo_url,image,...rest}=p;
- return{...rest,photo_url:/^https?:\/\//i.test(photo_url||image||'')?(photo_url||image):(photo_url||image?'uploaded picture (stored in portal)':'')}})}
+function productExportRows(){return DB.products.map(p=>{const{photo_url,image,gallery_urls,...rest}=p;
+ const gal=galleryOf(p).map(u=>/^https?:\/\//i.test(u)?u:'uploaded picture (stored in portal)');
+ return{...rest,slug:p.slug||slugify(p.sku),design:p.design||'',video_url:p.video_url||'',
+  gallery_urls:gal.join('|'),
+  photo_url:/^https?:\/\//i.test(photo_url||image||'')?(photo_url||image):(photo_url||image?'uploaded picture (stored in portal)':'')}})}
 function recordStockAdjustment(p,delta,reason,location){
  const adj={id:'sa'+Date.now()+Math.random(),date:today(),sku:p.sku,product:p.name,delta,reason:reason||'Manual adjustment',
   location:location||p.weaver||'',stock_after:p.stock,actor:user?.email||(demo?'demo':''),
@@ -451,7 +459,14 @@ function productForm(p={}){
  <label>SKU<input name="sku" id="pf-sku" value="${esc(startSku)}" required autocomplete="off" spellcheck="false">
  <small class="hint">Auto-generated product code — e.g. KH-SM-001 (Kamakshi Handlooms · Single Mundu · piece 1). Codes: SM Single Mundu, DM Double Mundu, KB Kara Border, TK Tissue Kasavu, NG Negamam, KK Kovai Kora. You can edit it, but every SKU must be unique.</small>
  <small class="field-error" id="pf-sku-error" role="alert" hidden></small></label>
- ${[['name','Name'],['price','Price ₹'],['compare_price','Compare price ₹'],['colour','Colour'],['border','Border'],['fabric','Fabric'],['origin','Origin village'],['stock','Stock qty']].map(([k,l])=>`<label>${l}<input name="${k}" value="${esc(p[k]??'')}" ${['price','compare_price','stock'].includes(k)?'type="number"':''} required></label>`).join('')}
+ <label>Shop page link (slug)<input name="slug" id="pf-slug" value="${esc(p.slug||'')}" autocomplete="off" spellcheck="false" placeholder="auto from name">
+ <small class="hint">Auto-generated from the piece name. This becomes product.html?slug=… on the shop. Editable, must be unique.</small>
+ <small class="field-error" id="pf-slug-error" role="alert" hidden></small></label>
+ ${[['name','Name'],['price','Price ₹'],['compare_price','Compare price ₹'],['colour','Colour'],['border','Border'],['design','Design (shop filter)'],['fabric','Fabric'],['origin','Origin village'],['length_blouse','Length & blouse piece'],['stock','Stock qty']].map(([k,l])=>`<label>${l}<input name="${k}" value="${esc(p[k]??'')}" ${['price','compare_price','stock'].includes(k)?'type="number"':''} ${['design','length_blouse'].includes(k)?'':'required'}></label>`).join('')}
+ <label>Description<textarea name="description" rows="3">${esc(p.description||'')}</textarea></label>
+ <label>Drape video URL<input name="video_url" value="${esc(p.video_url||'')}" placeholder="https://… (mp4 link)" autocomplete="off"></label>
+ <label>GI status<input name="gi_status" value="${esc(p.gi_status||p.gi||'Pending verification')}"></label>
+ <label>Handloom Mark<input name="handloom_mark" value="${esc(p.handloom_mark||'Pending')}"></label>
  <label>Weaver / Society partner<select name="partner_id" id="pf-partner">
   <option value="">— not linked yet —</option>
   ${(DB.weavers||[]).map(w=>`<option value="${esc(w.id)}" ${String(partnerIdForProduct(p)||'')===String(w.id)?'selected':''}>${esc(w.name)}${w.code?' ('+esc(w.code)+')':''}</option>`).join('')}
@@ -470,6 +485,13 @@ function productForm(p={}){
   <label>…or paste a picture URL<input name="photo_url" id="pf-photo-url" value="${esc(/^https?:\/\//i.test(productImage(p))?productImage(p):'')}" placeholder="https://…" autocomplete="off"></label>
   <button type="button" class="small" id="pf-remove-pic" ${productImage(p)?'':'hidden'}>Remove picture</button>
   <small class="field-error" id="pf-pic-error" role="alert" hidden></small></div>
+ <div class="pic-field"><span class="pic-label">Gallery pictures — full view, pallu &amp; border, blouse piece, fabric close-up (in that order)</span>
+  <div id="pf-gallery" style="display:flex;gap:10px;flex-wrap:wrap"></div>
+  <label class="small">Add gallery pictures <input type="file" id="pf-gallery-files" accept="image/*" multiple style="width:auto"></label>
+  <label>…or add a gallery picture URL<input id="pf-gallery-url" placeholder="https://…" autocomplete="off"></label>
+  <button type="button" class="small" id="pf-gallery-add">Add URL to gallery</button>
+  <small class="hint">Pictures are compressed in the browser and stored with the product for now; move to Neon storage links when the bucket upload is wired. Keep total gallery under ~2.5 MB.</small>
+  <small class="field-error" id="pf-gallery-error" role="alert" hidden></small></div>
  <label><input type="checkbox" name="featured_finest" ${p.featured_finest?'checked':''} style="width:auto"> Finest Pieces</label>
  <label><input type="checkbox" name="featured_rail" ${p.featured_rail?'checked':''} style="width:auto"> Royal Rail</label>
  <label><input type="checkbox" name="featured_court" ${p.featured_court?'checked':''} style="width:auto"> Six Courts</label>
@@ -513,13 +535,41 @@ function productForm(p={}){
  urlInput.addEventListener('input',()=>{const v=urlInput.value.trim();
   if(v){uploadedImage='';showPic(v)}else showPic(uploadedImage)});
  removeBtn.addEventListener('click',()=>{uploadedImage='';urlInput.value='';showPic('');setPicError('')});
+ const slugInput=$('#pf-slug'),slugError=$('#pf-slug-error'),nameInput=$('#pf [name="name"]');
+ let slugTouched=!!p.slug;
+ const checkSlug=()=>{slugInput.value=slugify(slugInput.value||nameInput.value||skuInput.value);
+  const msg=slugTaken(slugInput.value,p.id)?'That shop link is already used by another product. Change it slightly.':'';
+  slugError.textContent=msg;slugError.hidden=!msg;return !msg};
+ nameInput.addEventListener('input',()=>{if(!slugTouched){slugInput.value=slugify(nameInput.value);checkSlug()}});
+ slugInput.addEventListener('input',()=>{slugTouched=true;checkSlug()});
+ if(!slugInput.value)slugInput.value=slugify(p.name||startSku);
+ let gallery=galleryOf(p);
+ const galBox=$('#pf-gallery'),galError=$('#pf-gallery-error');
+ const galSize=()=>gallery.reduce((t,u)=>t+u.length,0);
+ const renderGallery=()=>{galBox.innerHTML=gallery.map((u,i)=>`<span style="text-align:center"><img class="pic-preview" style="width:84px;height:84px;object-fit:cover" src="${esc(u)}" alt="Gallery picture ${i+1}"><br>
+   <button type="button" class="small" data-gal-up="${i}" ${i===0?'disabled':''}>←</button>
+   <button type="button" class="small" data-gal-down="${i}" ${i===gallery.length-1?'disabled':''}>→</button>
+   <button type="button" class="small" data-gal-del="${i}">Remove</button></span>`).join('')||'<span class="muted">No gallery pictures yet</span>';
+  galBox.querySelectorAll('[data-gal-del]').forEach(b=>b.onclick=()=>{gallery.splice(+b.dataset.galDel,1);renderGallery()});
+  galBox.querySelectorAll('[data-gal-up]').forEach(b=>b.onclick=()=>{const i=+b.dataset.galUp;[gallery[i-1],gallery[i]]=[gallery[i],gallery[i-1]];renderGallery()});
+  galBox.querySelectorAll('[data-gal-down]').forEach(b=>b.onclick=()=>{const i=+b.dataset.galDown;[gallery[i+1],gallery[i]]=[gallery[i],gallery[i+1]];renderGallery()});
+  const big=galSize()>2500000;galError.textContent=big?'Gallery is over ~2.5 MB. Remove a picture or use image URLs instead.':'';galError.hidden=!big;};
+ renderGallery();
+ $('#pf-gallery-files').addEventListener('change',async e=>{
+  for(const f of Array.from(e.target.files||[])){try{gallery.push(await compressImageFile(f))}catch(err){galError.textContent=err.message;galError.hidden=false}}
+  e.target.value='';renderGallery()});
+ $('#pf-gallery-add').onclick=()=>{const u=$('#pf-gallery-url').value.trim();
+  if(u){gallery.push(u);$('#pf-gallery-url').value='';renderGallery()}};
  $('#pf').onsubmit=e=>{e.preventDefault();
   skuInput.value=skuInput.value.trim().toUpperCase();
   if(!checkSku()){skuInput.focus();return}
+  if(!checkSlug()){slugInput.focus();return}
+  if(galSize()>2500000){galError.hidden=false;return}
   const f=new FormData(e.target);const d=Object.fromEntries(f);
   ['price','compare_price','stock'].forEach(k=>d[k]=Number(d[k]));
   ['featured_finest','featured_rail','featured_court'].forEach(k=>d[k]=f.has(k));
-  d.photo_url=uploadedImage||String(d.photo_url||'').trim();delete d.image;
+  d.photo_url=uploadedImage||String(d.photo_url||'').trim()||gallery[0]||'';delete d.image;
+  d.slug=slugify(d.slug||d.name||d.sku);d.gallery_urls=gallery;d.design=String(d.design||'').trim();d.video_url=String(d.video_url||'').trim();d.gi=d.gi_status;
   const partner=partnerById(d.partner_id);d.weaver=partner?partner.name:(d.weaver||'');
   if(!d.partner_id)d.partner_id=null;
   if(p.id)Object.assign(p,d);else DB.products.unshift({id:'p'+Date.now(),reserved:0,sold:0,gi:'Pending verification',handloom_mark:'Pending',...d});
@@ -1269,7 +1319,10 @@ function render(){
   $$('#main [data-record-payment]').forEach(b=>b.onclick=()=>recordPaymentForm((DB.partner_payouts||[]).find(x=>String(x.id)===b.dataset.recordPayment)));}
  if(tab==='Products'){productRows();$('#q').oninput=productRows;$('#f-status').onchange=productRows;
   $('#add-product').onclick=()=>productForm();$('#exp-products').onclick=()=>exportCSV('kamakshi-products.csv',productExportRows());
-  $('#imp-products').onchange=async e=>{const rows=parseCSV(await e.target.files[0].text());rows.forEach(r=>{if(!r.sku||skuTaken(r.sku))r.sku=nextSku(r.weave||WEAVES[0]);bumpCounter(r.sku);DB.products.unshift({id:'p'+Date.now()+Math.random(),reserved:0,sold:0,status:'draft',...r,price:Number(r.price||0),stock:Number(r.stock||0)})});audit('Imported '+rows.length+' products CSV');saveDB();render()};}
+  $('#imp-products').onchange=async e=>{const rows=parseCSV(await e.target.files[0].text());rows.forEach(r=>{if(!r.sku||skuTaken(r.sku))r.sku=nextSku(r.weave||WEAVES[0]);bumpCounter(r.sku);
+ r.slug=slugify(r.slug||r.name||r.sku);if(slugTaken(r.slug))r.slug=r.slug+'-'+slugify(r.sku);
+ r.gallery_urls=galleryOf(r);r.design=r.design||'';r.video_url=r.video_url||'';
+ DB.products.unshift({id:'p'+Date.now()+Math.random(),reserved:0,sold:0,status:'draft',...r,price:Number(r.price||0),compare_price:Number(r.compare_price||0)||'',stock:Number(r.stock||0)})});audit('Imported '+rows.length+' products CSV');saveDB();render()};}
  if(tab==='Inventory'){
   $('#inv-add-product').onclick=()=>productForm();
   $('#inv-adjust').onclick=()=>stockAdjustmentForm();
@@ -1578,7 +1631,9 @@ async function pushProduct(p){
   fabric:p.fabric,zari:p.zari,border:p.border,colour:p.colour,stock:p.stock,reserved:p.reserved||0,sold:p.sold||0,
   weaver:p.weaver,partner_id:isUuid(p.partner_id)?p.partner_id:null,
   weaver_available:p.weaver_available!==false,in_weaving_qty:num(p.in_weaving_qty),ready_on:p.ready_on||null,
-  origin:p.origin,gi_status:p.gi||'Pending verification',handloom_mark:p.handloom_mark||'Pending',
+  origin:p.origin,gi_status:p.gi_status||p.gi||'Pending verification',handloom_mark:p.handloom_mark||'Pending',
+  slug:p.slug||slugify(p.name||p.sku),gallery_urls:galleryOf(p),video_url:p.video_url||null,design:p.design||null,
+  description:p.description||null,length_blouse:p.length_blouse||null,sort_order:num(p.sort_order),
   photo_url:productImage(p)||null,featured_finest:!!p.featured_finest,featured_rail:!!p.featured_rail,featured_court:!!p.featured_court,status:p.status};
  try{await dataFetch('/products?on_conflict=sku',{method:'POST',headers:{Prefer:'resolution=merge-duplicates,return=minimal'},body:JSON.stringify(row)});}
  catch(err){alert('Saved locally, Neon sync failed: '+err.message);}
