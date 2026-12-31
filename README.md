@@ -40,8 +40,8 @@ What this portal does instead:
 
 ## Current state
 
-`config.js` is empty, so the portal opens in **Demo mode**: illustrative seed data
-(8 pieces, 4 sample orders) stored only in that browser. Nothing is deployed
+`config.js` is empty, so the portal opens in **Demo mode** with **empty data**
+(no demo numbers) stored only in that browser. Nothing is deployed
 publicly, no accounts were created, no keys exist yet. Follow the steps below.
 
 ## Go-live steps (owner, ~20 minutes)
@@ -122,8 +122,10 @@ second factor at the edge). Alternative: GitHub Pages.
 4. Test the lock: sign out, confirm data is not visible; try a wrong code.
 
 ### 7. Before real orders
-- Delete illustrative seed: SQL `delete from public.products where illustrative;`
-  and clear demo data in the browser.
+- Clean accounts: run `neon/clean-seed.sql` once in the Neon SQL Editor
+  (deletes illustrative seed products/orders and related rows, transaction-safe,
+  re-runnable). The portal itself ships with no demo numbers and purges legacy
+  demo rows from browser storage on load.
 - Add seller GSTIN, confirm HSN codes, seller state (CGST/SGST vs IGST) and
   e-invoice applicability with your CA. Invoice printouts are placeholders until then.
 - Backups: Neon Free instant restore covers up to 6 hours. Export CSVs

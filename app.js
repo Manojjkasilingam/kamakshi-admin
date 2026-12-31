@@ -6,60 +6,59 @@
    Row Level Security via Neon Data API. Anonymous can read ONLY published
    products. No connection string/secret ever in browser code.
    If config.js is empty the portal runs in clearly-labelled DEMO mode with
-   illustrative seed data in localStorage — no real data, no network writes. */
+   EMPTY data in localStorage — no demo numbers, no network writes. */
 const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
 const cfg=window.KAMAKSHI_CONFIG||{};
 const CONFIGURED=!!(cfg.NEON_AUTH_URL&&cfg.NEON_DATA_API_URL);
 let user=null, demo=!CONFIGURED, sessionToken=sessionStorage.getItem('kamakshi-session')||'', jwtCache={token:'',exp:0}, otpPending=false;
-const INR=n=>'₹'+Number(n||0).toLocaleString('en-IN',{maximumFractionDigits:0});
+const num=n=>{const v=Number(n);return Number.isFinite(v)?v:0};
+const INR=n=>'₹'+num(n).toLocaleString('en-IN',{maximumFractionDigits:0});
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const COURTS=['Temple Morning','Onam','Wedding Guest','Festival Evening','Grihapravesham','Everyday Grace'];
 const WEAVES=['Single Mundu','Double Mundu','Kara Border','Tissue Kasavu','TN Cotton — Negamam','TN Cotton — Kovai Kora'];
 const STAGES=['New','Confirmed','QC Photo Pending','Packed','Dispatched','In Transit','Out for Delivery','Delivered','Return Window','Payout Due','Completed','NDR','RTO','Return','Cancelled','On Hold'];
 
-/* ---------- illustrative seed (demo only) ---------- */
-const seed={
- products:[
-  {id:'p1',sku:'KH-KS-001',name:'Classic Cream Kasavu',price:3499,compare_price:4499,court:'Everyday Grace',weave:'Single Mundu',fabric:'Cotton',zari:'Tested zari',border:'Gold kara',colour:'Cream/Gold',stock:12,reserved:1,sold:3,weaver:'Illustrative Weaver A',origin:'Kuthampully',gi:'Pending verification',handloom_mark:'Pending',status:'published',featured_finest:true,featured_rail:true,featured_court:true,illustrative:true},
-  {id:'p2',sku:'KH-KS-002',name:'Temple Morning Kasavu',price:5999,compare_price:7499,court:'Temple Morning',weave:'Double Mundu',fabric:'Cotton',zari:'Tested zari',border:'Temple border',colour:'Ivory/Gold',stock:8,reserved:0,sold:2,weaver:'Illustrative Society',origin:'Kuthampully',gi:'Pending verification',handloom_mark:'Pending',status:'published',featured_finest:true,featured_rail:true,featured_court:true,illustrative:true},
-  {id:'p3',sku:'KH-KS-003',name:'Onam Tissue Kasavu',price:9999,compare_price:11999,court:'Onam',weave:'Tissue Kasavu',fabric:'Cotton tissue',zari:'Imitation zari (labelled)',border:'Broad gold',colour:'Gold sheen',stock:5,reserved:1,sold:1,weaver:'Illustrative Weaver B',origin:'Kuthampully',gi:'Pending verification',handloom_mark:'Pending',status:'published',featured_finest:true,featured_rail:false,featured_court:true,illustrative:true},
-  {id:'p4',sku:'KH-KS-004',name:'Signature Real-Zari Kasavu',price:14999,compare_price:17999,court:'Wedding Guest',weave:'Double Mundu',fabric:'Cotton',zari:'Real zari (certified)',border:'Heritage kara',colour:'Cream/Gold',stock:3,reserved:0,sold:0,weaver:'Illustrative Master Weaver',origin:'Kuthampully',gi:'Pending verification',handloom_mark:'Pending',status:'draft',featured_finest:true,featured_rail:true,featured_court:false,illustrative:true},
-  {id:'p5',sku:'KH-TN-001',name:'Negamam Cotton Saree',price:2799,compare_price:3499,court:'Everyday Grace',weave:'TN Cotton — Negamam',fabric:'Cotton',zari:'No zari',border:'Contrast border',colour:'Maroon',stock:15,reserved:2,sold:4,weaver:'Illustrative TN Society',origin:'Negamam',gi:'GI applicant society',handloom_mark:'Pending',status:'published',featured_finest:false,featured_rail:true,featured_court:true,illustrative:true},
-  {id:'p6',sku:'KH-TN-002',name:'Kovai Kora Cotton',price:3299,compare_price:3999,court:'Festival Evening',weave:'TN Cotton — Kovai Kora',fabric:'Cotton kora',zari:'Tested zari',border:'Kora border',colour:'Peacock',stock:9,reserved:0,sold:2,weaver:'Illustrative TN Weaver',origin:'Coimbatore',gi:'—',handloom_mark:'Pending',status:'published',featured_finest:false,featured_rail:true,featured_court:true,illustrative:true},
-  {id:'p7',sku:'KH-KS-005',name:'Grihapravesham Kasavu',price:5499,compare_price:6499,court:'Grihapravesham',weave:'Kara Border',fabric:'Cotton',zari:'Tested zari',border:'Red kara',colour:'Cream/Red/Gold',stock:2,reserved:0,sold:5,weaver:'Illustrative Weaver A',origin:'Kuthampully',gi:'Pending verification',handloom_mark:'Pending',status:'published',featured_finest:false,featured_rail:false,featured_court:true,illustrative:true},
-  {id:'p8',sku:'KH-KS-006',name:'Leaf Butti Kasavu',price:7999,compare_price:9499,court:'Festival Evening',weave:'Double Mundu',fabric:'Cotton',zari:'Tested zari',border:'Leaf butti',colour:'Ivory/Green/Gold',stock:6,reserved:0,sold:1,weaver:'Illustrative Society',origin:'Kuthampully',gi:'Pending verification',handloom_mark:'Pending',status:'sold_out',featured_finest:true,featured_rail:true,featured_court:false,illustrative:true}
- ],
- orders:[
-  {id:'o1',no:'KH-1001',date:'2026-12-28',customer:'Sample Customer 1',channel:'Website',product:'Classic Cream Kasavu',qty:1,gross:3499,discount:0,shipping:0,gst_rate:5,weaver_cost:2449,fees:83,payment:'UPI',payment_status:'Paid',stage:'Completed',awb:'SAMPLE-AWB-1',courier:'Sample Courier',state:'Kerala',illustrative:true},
-  {id:'o2',no:'KH-1002',date:'2026-12-29',customer:'Sample Customer 2',channel:'WhatsApp',product:'Temple Morning Kasavu',qty:1,gross:5999,discount:0,shipping:0,gst_rate:5,weaver_cost:4199,fees:142,payment:'Card',payment_status:'Paid',stage:'Delivered',awb:'SAMPLE-AWB-2',courier:'Sample Courier',state:'Karnataka',illustrative:true},
-  {id:'o3',no:'KH-1003',date:'2026-12-30',customer:'Sample Customer 3',channel:'Website',product:'Negamam Cotton Saree',qty:2,gross:5598,discount:300,shipping:0,gst_rate:5,weaver_cost:3718,fees:0,payment:'COD',payment_status:'Pending',stage:'In Transit',awb:'SAMPLE-AWB-3',courier:'Sample Courier',state:'Tamil Nadu',illustrative:true},
-  {id:'o4',no:'KH-1004',date:'2026-12-31',customer:'Sample Customer 4',channel:'Offline',product:'Onam Tissue Kasavu',qty:1,gross:9999,discount:0,shipping:250,gst_rate:5,weaver_cost:6999,fees:236,payment:'UPI',payment_status:'Paid',stage:'QC Photo Pending',awb:'',courier:'',state:'Kerala',illustrative:true}
- ],
- payments:[{id:'pay1',order:'KH-1001',amount:3499,method:'UPI',date:'2026-12-28',status:'Received'},{id:'pay2',order:'KH-1002',amount:5999,method:'Card',date:'2026-12-29',status:'Received'},{id:'pay3',order:'KH-1004',amount:10249,method:'UPI',date:'2026-12-31',status:'Received'}],
- expenses:[{id:'e1',date:'2026-12-30',head:'Packaging (sample)',amount:1200},{id:'e2',date:'2026-12-31',head:'Marketing (sample)',amount:2500}],
- settlements:[{id:'s1',date:'2026-12-30',source:'Razorpay (sample)',order:'KH-1001',gross:3499,fees:83,gst_on_fees:15,tcs:35,net:3366,status:'Matched',utr:'SAMPLE-UTR-1'}],
- weavers:[{id:'w1',name:'Illustrative Society',type:'Society',place:'Kuthampully',terms:'Consignment 70/30, payout T+7',balance_due:4199},{id:'w2',name:'Illustrative Weaver A',type:'Weaver',place:'Kuthampully',terms:'Consignment 70/30, payout T+7',balance_due:2449}],
- purchase_orders:[{id:'po1',no:'PO-001',supplier:'Illustrative Society',item:'Double Mundu x10',amount:41990,status:'Sample — GRN pending'}],
- invoices:[],returns:[{id:'r1',order:'KH-0999 (sample)',reason:'Size/colour',qc_grade:'Restock',status:'QC done'}],
- audit:[{id:'a1',at:new Date().toISOString(),actor:'demo',action:'Demo seed loaded (illustrative)'}],
- settings:{margin_pct:30,gst_rate:5,payout_days:7,low_stock:3}
-};
+/* ---------- clean accounts: NO demo numbers anywhere ---------- */
+const emptyDB=()=>({products:[],orders:[],payments:[],expenses:[],settlements:[],
+ weavers:[],purchase_orders:[],invoices:[],returns:[],audit:[],
+ settings:{margin_pct:30,gst_rate:5,payout_days:7,low_stock:3}});
+const seed=emptyDB();
 let DB;
-function loadDB(){try{DB=JSON.parse(localStorage.getItem('kamakshi-admin-demo'))||structuredClone(seed)}catch(e){DB=structuredClone(seed)}}
-function saveDB(){if(demo)localStorage.setItem('kamakshi-admin-demo',JSON.stringify(DB));$('#sync-state').textContent=demo?'Demo data saved in this browser only':'Connected to Neon (RLS protected)';}
+function loadDB(){
+ // Live mode always starts clean; Neon sync (even an empty result) replaces it.
+ if(!demo){DB=emptyDB();try{localStorage.removeItem('kamakshi-admin-demo')}catch(e){}return}
+ try{const raw=JSON.parse(localStorage.getItem('kamakshi-admin-demo'));
+  DB=raw?{...emptyDB(),...raw,settings:{...emptyDB().settings,...(raw.settings||{})}}:emptyDB();
+ }catch(e){DB=emptyDB()}
+ // Purge any legacy illustrative/sample rows saved by older demo builds,
+ // keeping anything the owner entered themselves.
+ const sampleOrderNos=new Set((DB.orders||[]).filter(o=>o.illustrative||/^Sample Customer/i.test(o.customer||'')).map(o=>o.no));
+ DB.products=(DB.products||[]).filter(x=>!x.illustrative&&!/^Illustrative/i.test(x.weaver||''));
+ DB.orders=(DB.orders||[]).filter(x=>!x.illustrative&&!/^Sample Customer/i.test(x.customer||''));
+ DB.payments=(DB.payments||[]).filter(x=>!sampleOrderNos.has(x.order));
+ DB.expenses=(DB.expenses||[]).filter(x=>!/\(sample\)/i.test(x.head||''));
+ DB.settlements=(DB.settlements||[]).filter(x=>!/sample/i.test(x.source||'')&&!/^SAMPLE-/i.test(x.utr||'')&&!sampleOrderNos.has(x.order));
+ DB.weavers=(DB.weavers||[]).filter(x=>!/^Illustrative/i.test(x.name||''));
+ DB.purchase_orders=(DB.purchase_orders||[]).filter(x=>!/^Illustrative/i.test(x.supplier||'')&&!/^Sample/i.test(x.status||''));
+ DB.returns=(DB.returns||[]).filter(x=>!/sample/i.test(x.order||''));
+ DB.invoices=(DB.invoices||[]).filter(x=>!sampleOrderNos.has(x.order));
+ DB.audit=(DB.audit||[]).filter(x=>!/demo seed|illustrative/i.test(x.action||''));
+ try{localStorage.setItem('kamakshi-admin-demo',JSON.stringify(DB))}catch(e){}
+}
+function saveDB(){if(demo)localStorage.setItem('kamakshi-admin-demo',JSON.stringify(DB));$('#sync-state').textContent=demo?'Demo mode — empty data, saved in this browser only':'Connected to Neon (RLS protected)';}
 loadDB();
 function audit(action){DB.audit.unshift({id:'a'+Date.now(),at:new Date().toISOString(),actor:user?.email||'demo',action});saveDB();}
 
 /* ---------- money maths (GST-exclusive margins) ---------- */
 function orderMath(o){
- const net=o.gross-(o.discount||0)+(o.shipping||0);
- const taxable=net/(1+(o.gst_rate??5)/100), gst=net-taxable;
- const cm1=taxable-(o.weaver_cost||0);               // after weaver cost, ex-GST
- const cm2=cm1-(o.fees||0);                          // after gateway/COD fees, ex-GST
+ const net=num(o.gross)-num(o.discount)+num(o.shipping);
+ const taxable=net/(1+num(o.gst_rate??5)/100), gst=net-taxable;
+ const cm1=taxable-num(o.weaver_cost);               // after weaver cost, ex-GST
+ const cm2=cm1-num(o.fees);                          // after gateway/COD fees, ex-GST
  return{net,taxable,gst,cm1,cm2};
 }
-const sum=(a,f)=>a.reduce((t,x)=>t+f(x),0);
-function table(headers,rows){return `<div class="tablewrap"><table><thead><tr>${headers.map(h=>`<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${rows.join('')||`<tr><td colspan="${headers.length}">No records yet.</td></tr>`}</tbody></table></div>`}
+const sum=(a,f)=>(a||[]).reduce((t,x)=>t+num(f(x)),0);
+function table(headers,rows,emptyMsg='No records yet.'){return `<div class="tablewrap"><table><thead><tr>${headers.map(h=>`<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${rows.join('')||`<tr><td colspan="${headers.length}">${esc(emptyMsg)}</td></tr>`}</tbody></table></div>`}
 function download(name,text,type='text/csv'){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([text],{type}));a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000)}
 function toCSV(rows){if(!rows.length)return'';const k=Object.keys(rows[0]);return[k.join(','),...rows.map(r=>k.map(x=>`"${String(r[x]??'').replace(/"/g,'""')}"`).join(','))].join('\n')}
 function exportCSV(name,rows){download(name,toCSV(rows));audit('Exported '+name)}
@@ -87,7 +86,7 @@ function exceptions(){
 function viewDashboard(){
  const sales=sum(DB.orders,o=>orderMath(o).net), collected=sum(DB.payments,p=>p.amount);
  const pending=DB.orders.filter(o=>o.payment_status!=='Paid').reduce((t,o)=>t+orderMath(o).net,0);
- return `<h2>Palace Dashboard ${demo?'<span class="tag warn">Demo · illustrative</span>':''}</h2>
+ return `<h2>Palace Dashboard ${demo?'<span class="tag warn">Demo · empty</span>':''}</h2>
  <div class="cards">
   <div class="card">Total sales<b>${INR(sales)}</b>${DB.orders.length} orders</div>
   <div class="card">Collected<b>${INR(collected)}</b>payments received</div>
@@ -95,7 +94,7 @@ function viewDashboard(){
   <div class="card">Published pieces<b>${DB.products.filter(p=>p.status==='published').length}</b>of ${DB.products.length} products</div>
   <div class="card">Contribution (CM2, ex-GST)<b>${INR(sum(DB.orders,o=>orderMath(o).cm2))}</b>after weaver + fees</div>
   <div class="card">Exceptions<b>${exceptions().length}</b>need attention</div>
- </div><h3>Exception queue</h3>${table(['Type','Detail'],exceptions().map(e=>`<tr><td>${esc(e[0])}</td><td>${esc(e[1])}</td></tr>`))}`;
+ </div><h3>Exception queue</h3>${table(['Type','Detail'],exceptions().map(e=>`<tr><td>${esc(e[0])}</td><td>${esc(e[1])}</td></tr>`),'No exceptions — all clear.')}`;
 }
 function viewProducts(){
  return `<h2>Products — Kasavu + TN Cotton (no silk)</h2>
@@ -108,12 +107,12 @@ function productRows(){
  const q=($('#q')?.value||'').toLowerCase(), st=$('#f-status')?.value||'';
  const rows=DB.products.filter(p=>(!st||p.status===st)&&(!q||JSON.stringify(p).toLowerCase().includes(q)));
  $('#product-list').innerHTML=table(['SKU','Piece','Price','Court','Weave','Zari (honest label)','Weaver / Origin','Stock','Status','Featured',''],
-  rows.map(p=>`<tr><td>${esc(p.sku)}</td><td><b>${esc(p.name)}</b>${p.illustrative?' <span class="tag">illustrative</span>':''}<br><small>${esc(p.colour)} · ${esc(p.border)}</small></td>
+  rows.map(p=>`<tr><td>${esc(p.sku)}</td><td><b>${esc(p.name)}</b><br><small>${esc(p.colour)} · ${esc(p.border)}</small></td>
   <td>${INR(p.price)}<br><small><s>${INR(p.compare_price)}</s></small></td><td>${esc(p.court)}</td><td>${esc(p.weave)}</td><td>${esc(p.zari)}</td>
   <td>${esc(p.weaver)}<br><small>${esc(p.origin)} · GI: ${esc(p.gi)}</small></td><td>${p.stock}</td>
   <td><span class="tag ${p.status==='published'?'ok':p.status==='draft'?'warn':'bad'}">${esc(p.status)}</span></td>
   <td>${[p.featured_finest&&'Finest',p.featured_rail&&'Rail',p.featured_court&&'Court'].filter(Boolean).join(', ')||'—'}</td>
-  <td><button class="small" data-edit="${p.id}">Edit</button> <button class="small" data-del="${p.id}">Delete</button></td></tr>`));
+  <td><button class="small" data-edit="${p.id}">Edit</button> <button class="small" data-del="${p.id}">Delete</button></td></tr>`),'No products yet — add your first piece');
  $$('#product-list [data-edit]').forEach(b=>b.onclick=()=>productForm(DB.products.find(p=>p.id===b.dataset.edit)));
  $$('#product-list [data-del]').forEach(b=>b.onclick=()=>{if(confirm('Delete this product?')){DB.products=DB.products.filter(p=>p.id!==b.dataset.del);audit('Deleted product');saveDB();render()}});
 }
@@ -139,13 +138,13 @@ function viewInventory(){
  ${table(['SKU','Piece','Stock','Reserved','Available','Sold','Held by','Alert','Adjust'],
  DB.products.map(p=>`<tr><td>${esc(p.sku)}</td><td>${esc(p.name)}</td><td>${p.stock}</td><td>${p.reserved||0}</td><td><b>${p.stock-(p.reserved||0)}</b></td><td>${p.sold||0}</td><td>${esc(p.weaver)}</td>
  <td>${p.stock<=DB.settings.low_stock?'<span class="tag bad">Low stock</span>':'<span class="tag ok">OK</span>'}</td>
- <td><button class="small" data-adj="${p.id}:1">+1</button> <button class="small" data-adj="${p.id}:-1">−1</button></td></tr>`))}`;
+ <td><button class="small" data-adj="${p.id}:1">+1</button> <button class="small" data-adj="${p.id}:-1">−1</button></td></tr>`),'No products yet — add your first piece')}`;
 }
 function viewPipeline(){
  return `<h2>Order Pipeline</h2><p class="muted">16 stages · SLA: dispatch in 24–48h · payout T+7 after delivery + return window. Click an order to advance / view timeline.</p>
- <h3>Exceptions</h3>${table(['Type','Detail'],exceptions().map(e=>`<tr><td>${esc(e[0])}</td><td>${esc(e[1])}</td></tr>`))}
- <div class="kanban">${STAGES.map(st=>`<div class="col"><b>${st}</b> (${DB.orders.filter(o=>o.stage===st).length})
-  ${DB.orders.filter(o=>o.stage===st).map(o=>`<div class="order"><b>${esc(o.no)}</b> ${o.illustrative?'<span class="tag">sample</span>':''}<br>${esc(o.product)}<br>${INR(orderMath(o).net)} · ${esc(o.payment)}<br><small>${esc(o.customer)} · ${esc(o.date)}${o.awb?'<br>AWB '+esc(o.awb):''}</small><br><button class="small" data-order="${o.id}">Open / advance</button></div>`).join('')}</div>`).join('')}</div>`;
+ <h3>Exceptions</h3>${table(['Type','Detail'],exceptions().map(e=>`<tr><td>${esc(e[0])}</td><td>${esc(e[1])}</td></tr>`),'No exceptions — all clear.')}
+ ${DB.orders.length?'':'<p class="muted">No orders yet.</p>'}<div class="kanban">${STAGES.map(st=>`<div class="col"><b>${st}</b> (${DB.orders.filter(o=>o.stage===st).length})
+  ${DB.orders.filter(o=>o.stage===st).map(o=>`<div class="order"><b>${esc(o.no)}</b><br>${esc(o.product)}<br>${INR(orderMath(o).net)} · ${esc(o.payment)}<br><small>${esc(o.customer)} · ${esc(o.date)}${o.awb?'<br>AWB '+esc(o.awb):''}</small><br><button class="small" data-order="${o.id}">Open / advance</button></div>`).join('')}</div>`).join('')}</div>`;
 }
 function orderModal(o){
  const m=orderMath(o);
@@ -162,17 +161,16 @@ function orderModal(o){
   audit(`Order ${o.no} → ${o.stage}`);saveDB();pushOrderStage(o);$('#modal').hidden=true;render();};
 }
 function viewOrders(){
- return `<h2>Orders</h2><div class="toolbar"><button class="small" id="add-order">+ Add order</button><button class="small" id="exp-orders">Export CSV</button>
- <button class="small" id="clear-samples">Delete sample orders</button></div>
+ return `<h2>Orders</h2><div class="toolbar"><button class="small" id="add-order">+ Add order</button><button class="small" id="exp-orders">Export CSV</button></div>
  ${table(['Order','Date','Customer','Channel','Piece','Net','Payment','Stage','AWB',''],
- DB.orders.map(o=>`<tr><td>${esc(o.no)}${o.illustrative?' <span class="tag">sample</span>':''}</td><td>${esc(o.date)}</td><td>${esc(o.customer)}</td><td>${esc(o.channel)}</td><td>${esc(o.product)} ×${o.qty}</td><td>${INR(orderMath(o).net)}</td><td>${esc(o.payment)}/${esc(o.payment_status)}</td><td>${esc(o.stage)}</td><td>${esc(o.awb||'—')}</td><td><button class="small" data-order="${o.id}">Open</button></td></tr>`))}`;
+ DB.orders.map(o=>`<tr><td>${esc(o.no)}</td><td>${esc(o.date)}</td><td>${esc(o.customer)}</td><td>${esc(o.channel)}</td><td>${esc(o.product)} ×${o.qty}</td><td>${INR(orderMath(o).net)}</td><td>${esc(o.payment)}/${esc(o.payment_status)}</td><td>${esc(o.stage)}</td><td>${esc(o.awb||'—')}</td><td><button class="small" data-order="${o.id}">Open</button></td></tr>`),'No orders yet.')}`;
 }
 function viewLedger(){
  const rows=DB.orders.map(o=>{const m=orderMath(o);return{o,m}});
  return `<h2>Sales Ledger</h2><p class="muted">CM1 = taxable (ex-GST) − weaver cost. CM2 = CM1 − fees. GST is never counted as margin.</p>
  <div class="toolbar"><button class="small" id="exp-ledger">Export CSV</button></div>
  ${table(['Order','Date','Channel','Gross','Discount','Shipping','Taxable','GST','Net','Weaver cost','Fees','CM1','CM2','Payment','Settlement'],
- rows.map(({o,m})=>`<tr><td>${esc(o.no)}</td><td>${esc(o.date)}</td><td>${esc(o.channel)}</td><td>${INR(o.gross)}</td><td>${INR(o.discount)}</td><td>${INR(o.shipping)}</td><td>${INR(m.taxable)}</td><td>${INR(m.gst)}</td><td><b>${INR(m.net)}</b></td><td>${INR(o.weaver_cost)}</td><td>${INR(o.fees)}</td><td>${INR(m.cm1)}</td><td><b>${INR(m.cm2)}</b></td><td>${esc(o.payment_status)}</td><td>${DB.settlements.some(s=>s.order===o.no)?'Matched':'Pending'}</td></tr>`))}
+ rows.map(({o,m})=>`<tr><td>${esc(o.no)}</td><td>${esc(o.date)}</td><td>${esc(o.channel)}</td><td>${INR(o.gross)}</td><td>${INR(o.discount)}</td><td>${INR(o.shipping)}</td><td>${INR(m.taxable)}</td><td>${INR(m.gst)}</td><td><b>${INR(m.net)}</b></td><td>${INR(o.weaver_cost)}</td><td>${INR(o.fees)}</td><td>${INR(m.cm1)}</td><td><b>${INR(m.cm2)}</b></td><td>${esc(o.payment_status)}</td><td>${DB.settlements.some(s=>s.order===o.no)?'Matched':'Pending'}</td></tr>`),'No sales yet — ledger is empty.')}
  <p><b>Totals:</b> Net ${INR(sum(rows,r=>r.m.net))} · GST ${INR(sum(rows,r=>r.m.gst))} · CM2 ${INR(sum(rows,r=>r.m.cm2))}</p>`;
 }
 function viewReport(){
@@ -183,10 +181,10 @@ function viewReport(){
  <div class="card">AOV<b>${INR(aov)}</b></div><div class="card">COD share<b>${DB.orders.length?Math.round(cod/DB.orders.length*100):0}%</b>${cod} COD orders</div>
  <div class="card">Return / RTO rate<b>${DB.orders.length?Math.round(ret/DB.orders.length*100):0}%</b></div>
  <div class="card">Orders<b>${DB.orders.length}</b></div></div>
- <div class="grid2"><div><h3>By channel</h3>${table(['Channel','Sales'],by('channel').map(([k,v])=>`<tr><td>${esc(k)}</td><td>${INR(v)}</td></tr>`))}</div>
- <div><h3>By piece (top sellers)</h3>${table(['Piece','Sales'],by('product').sort((a,b)=>b[1]-a[1]).map(([k,v])=>`<tr><td>${esc(k)}</td><td>${INR(v)}</td></tr>`))}</div>
- <div><h3>Status funnel</h3>${table(['Stage','Orders'],STAGES.map(s=>[s,DB.orders.filter(o=>o.stage===s).length]).filter(([,n])=>n).map(([k,v])=>`<tr><td>${k}</td><td>${v}</td></tr>`))}</div>
- <div><h3>Slow movers (stock, no/low sales)</h3>${table(['Piece','Stock','Sold'],[...DB.products].sort((a,b)=>(a.sold||0)-(b.sold||0)).slice(0,5).map(p=>`<tr><td>${esc(p.name)}</td><td>${p.stock}</td><td>${p.sold||0}</td></tr>`))}</div></div>`;
+ <div class="grid2"><div><h3>By channel</h3>${table(['Channel','Sales'],by('channel').map(([k,v])=>`<tr><td>${esc(k)}</td><td>${INR(v)}</td></tr>`),'No sales yet.')}</div>
+ <div><h3>By piece (top sellers)</h3>${table(['Piece','Sales'],by('product').sort((a,b)=>b[1]-a[1]).map(([k,v])=>`<tr><td>${esc(k)}</td><td>${INR(v)}</td></tr>`),'No sales yet.')}</div>
+ <div><h3>Status funnel</h3>${table(['Stage','Orders'],STAGES.map(s=>[s,DB.orders.filter(o=>o.stage===s).length]).filter(([,n])=>n).map(([k,v])=>`<tr><td>${k}</td><td>${v}</td></tr>`),'No orders yet.')}</div>
+ <div><h3>Slow movers (stock, no/low sales)</h3>${table(['Piece','Stock','Sold'],[...DB.products].sort((a,b)=>(a.sold||0)-(b.sold||0)).slice(0,5).map(p=>`<tr><td>${esc(p.name)}</td><td>${p.stock}</td><td>${p.sold||0}</td></tr>`),'No products yet — add your first piece')}</div></div>`;
 }
 function viewCollections(){
  const due=DB.orders.filter(o=>['Delivered','Return Window','Payout Due'].includes(o.stage));
@@ -194,8 +192,8 @@ function viewCollections(){
  <div class="cards"><div class="card">Received<b>${INR(sum(DB.payments,p=>p.amount))}</b></div>
  <div class="card">Pending<b>${INR(DB.orders.filter(o=>o.payment_status!=='Paid').reduce((t,o)=>t+orderMath(o).net,0))}</b></div>
  <div class="card">Payouts in window<b>${INR(sum(due,o=>o.weaver_cost))}</b>${due.length} orders</div></div>
- <h3>Payments</h3>${table(['Order','Amount','Method','Date','Status'],DB.payments.map(p=>`<tr><td>${esc(p.order)}</td><td>${INR(p.amount)}</td><td>${esc(p.method)}</td><td>${esc(p.date)}</td><td>${esc(p.status)}</td></tr>`))}
- <h3>Payout queue</h3>${table(['Order','Stage','Weaver payout'],due.map(o=>`<tr><td>${esc(o.no)}</td><td>${esc(o.stage)}</td><td>${INR(o.weaver_cost)}</td></tr>`))}`;
+ <h3>Payments</h3>${table(['Order','Amount','Method','Date','Status'],DB.payments.map(p=>`<tr><td>${esc(p.order)}</td><td>${INR(p.amount)}</td><td>${esc(p.method)}</td><td>${esc(p.date)}</td><td>${esc(p.status)}</td></tr>`),'No payments received yet.')}
+ <h3>Payout queue</h3>${table(['Order','Stage','Weaver payout'],due.map(o=>`<tr><td>${esc(o.no)}</td><td>${esc(o.stage)}</td><td>${INR(o.weaver_cost)}</td></tr>`),'No payouts due.')}`;
 }
 function viewAccounting(){
  const sales=sum(DB.orders,o=>orderMath(o).taxable), gst=sum(DB.orders,o=>orderMath(o).gst);
@@ -205,16 +203,16 @@ function viewAccounting(){
  <div class="card">CM2<b>${INR(cm2)}</b></div><div class="card">Expenses<b>${INR(exp)}</b></div>
  <div class="card">Profit estimate<b>${INR(cm2-exp)}</b>CM2 − expenses</div></div>
  <h3>Expenses</h3><div class="toolbar"><button class="small" id="add-expense">+ Add expense</button><button class="small" id="exp-acc">Export ledger CSV</button></div>
- ${table(['Date','Head','Amount'],DB.expenses.map(e=>`<tr><td>${esc(e.date)}</td><td>${esc(e.head)}</td><td>${INR(e.amount)}</td></tr>`))}
+ ${table(['Date','Head','Amount'],DB.expenses.map(e=>`<tr><td>${esc(e.date)}</td><td>${esc(e.head)}</td><td>${INR(e.amount)}</td></tr>`),'No expenses recorded yet.')}
  <h3>Settings</h3><p>Margin floor ${DB.settings.margin_pct}% · GST ${DB.settings.gst_rate}% · Payout T+${DB.settings.payout_days} · Low stock ≤ ${DB.settings.low_stock} <span class="muted">(editable in DB settings table when live)</span></p>`;
 }
 function amountWords(n){return INR(n)+' only (amount in words to be finalised with CA-approved format at launch)'}
 function viewInvoices(){
  return `<h2>Invoicing & Billing</h2><p class="muted">GST tax invoice / proforma / credit note / delivery challan / weaver payout statement / receipt. Seller GSTIN + IRN fields are placeholders until registration — do not issue live tax invoices until CA confirms.</p>
- <div class="toolbar"><select id="inv-order">${DB.orders.map(o=>`<option value="${o.id}">${esc(o.no)} — ${esc(o.customer)}</option>`).join('')}</select>
+ <div class="toolbar"><select id="inv-order">${DB.orders.length?DB.orders.map(o=>`<option value="${o.id}">${esc(o.no)} — ${esc(o.customer)}</option>`).join(''):'<option value="">No orders yet</option>'}</select>
  <select id="inv-type"><option>Tax Invoice</option><option>Proforma</option><option>Credit Note</option><option>Delivery Challan</option><option>Weaver Payout Statement</option><option>Payment Receipt</option></select>
  <button class="small" id="gen-inv">Generate & print</button></div>
- ${table(['Invoice','Type','Order','Total','Date'],DB.invoices.map(i=>`<tr><td>${esc(i.no)}</td><td>${esc(i.type)}</td><td>${esc(i.order)}</td><td>${INR(i.total)}</td><td>${esc(i.date)}</td></tr>`))}`;
+ ${table(['Invoice','Type','Order','Total','Date'],DB.invoices.map(i=>`<tr><td>${esc(i.no)}</td><td>${esc(i.type)}</td><td>${esc(i.order)}</td><td>${INR(i.total)}</td><td>${esc(i.date)}</td></tr>`),'No invoices yet.')}`;
 }
 function generateInvoice(){
  const o=DB.orders.find(x=>x.id===$('#inv-order').value); if(!o)return;
@@ -232,7 +230,7 @@ function generateInvoice(){
  <table><tr><th>Item</th><th>HSN*</th><th>Qty</th><th>Taxable</th></tr>
  <tr><td>${esc(o.product)}</td><td>[confirm HSN with CA]</td><td>${o.qty}</td><td>${INR(m.taxable)}</td></tr>${taxRows}
  <tr><td colspan="3"><b>Total</b></td><td><b>${INR(m.net)}</b></td></tr></table>
- <p>${esc(amountWords(m.net))}</p><p><small>*HSN, seller state, GSTIN and e-invoice applicability must be confirmed with your CA before live use. ${demo?'DEMO / illustrative document — not a valid tax invoice.':''}</small></p>
+ <p>${esc(amountWords(m.net))}</p><p><small>*HSN, seller state, GSTIN and e-invoice applicability must be confirmed with your CA before live use. ${demo?'DEMO document — not a valid tax invoice.':''}</small></p>
  <script>window.print()<\/script></body></html>`);w.document.close();render();
 }
 function viewReconcile(){
@@ -240,13 +238,13 @@ function viewReconcile(){
  <div class="toolbar"><button class="small" id="add-settle">+ Add settlement</button><button class="small" id="exp-settle">Export CSV</button>
  <label class="small">Import settlement CSV <input type="file" id="imp-settle" accept=".csv" style="width:auto"></label></div>
  ${table(['Date','Source','Order','Gross','Fees','GST on fees','TCS','Net credited','UTR','Status'],
- DB.settlements.map(s=>`<tr><td>${esc(s.date)}</td><td>${esc(s.source)}</td><td>${esc(s.order)}</td><td>${INR(s.gross)}</td><td>${INR(s.fees)}</td><td>${INR(s.gst_on_fees)}</td><td>${INR(s.tcs)}</td><td><b>${INR(s.net)}</b></td><td>${esc(s.utr||'—')}</td><td><span class="tag ${s.status==='Matched'?'ok':'warn'}">${esc(s.status)}</span></td></tr>`))}
- <h3>Unmatched orders (no settlement yet)</h3>${table(['Order','Net','Payment'],DB.orders.filter(o=>!DB.settlements.some(s=>s.order===o.no)).map(o=>`<tr><td>${esc(o.no)}</td><td>${INR(orderMath(o).net)}</td><td>${esc(o.payment)}/${esc(o.payment_status)}</td></tr>`))}`;
+ DB.settlements.map(s=>`<tr><td>${esc(s.date)}</td><td>${esc(s.source)}</td><td>${esc(s.order)}</td><td>${INR(s.gross)}</td><td>${INR(s.fees)}</td><td>${INR(s.gst_on_fees)}</td><td>${INR(s.tcs)}</td><td><b>${INR(s.net)}</b></td><td>${esc(s.utr||'—')}</td><td><span class="tag ${s.status==='Matched'?'ok':'warn'}">${esc(s.status)}</span></td></tr>`),'No settlements yet.')}
+ <h3>Unmatched orders (no settlement yet)</h3>${table(['Order','Net','Payment'],DB.orders.filter(o=>!DB.settlements.some(s=>s.order===o.no)).map(o=>`<tr><td>${esc(o.no)}</td><td>${INR(orderMath(o).net)}</td><td>${esc(o.payment)}/${esc(o.payment_status)}</td></tr>`),'Nothing unmatched.')}`;
 }
 function viewWeaver(){
  return `<h2>Weaver / Society Ledger</h2><p class="muted">Consignment partners, PO → GRN → supplier invoice three-way match, advances, payables ageing, payout statements.</p>
- ${table(['Partner','Type','Place','Terms','Balance due'],DB.weavers.map(w=>`<tr><td>${esc(w.name)}</td><td>${esc(w.type)}</td><td>${esc(w.place)}</td><td>${esc(w.terms)}</td><td><b>${INR(w.balance_due)}</b></td></tr>`))}
- <h3>Purchase orders</h3>${table(['PO','Supplier','Item','Amount','Status'],DB.purchase_orders.map(p=>`<tr><td>${esc(p.no)}</td><td>${esc(p.supplier)}</td><td>${esc(p.item)}</td><td>${INR(p.amount)}</td><td>${esc(p.status)}</td></tr>`))}`;
+ ${table(['Partner','Type','Place','Terms','Balance due'],DB.weavers.map(w=>`<tr><td>${esc(w.name)}</td><td>${esc(w.type)}</td><td>${esc(w.place)}</td><td>${esc(w.terms)}</td><td><b>${INR(w.balance_due)}</b></td></tr>`),'No weaver / society partners yet.')}
+ <h3>Purchase orders</h3>${table(['PO','Supplier','Item','Amount','Status'],DB.purchase_orders.map(p=>`<tr><td>${esc(p.no)}</td><td>${esc(p.supplier)}</td><td>${esc(p.item)}</td><td>${INR(p.amount)}</td><td>${esc(p.status)}</td></tr>`),'No purchase orders yet.')}`;
 }
 function viewGstReturns(){
  const gst=sum(DB.orders,o=>orderMath(o).gst);
@@ -254,12 +252,12 @@ function viewGstReturns(){
  <div class="cards"><div class="card">Output GST (sales)<b>${INR(gst)}</b></div>
  <div class="card">Input GST / ITC<b>—</b>enter from supplier invoices</div>
  <div class="card">TCS in settlements<b>${INR(sum(DB.settlements,s=>s.tcs))}</b></div></div>
- <h3>Returns / RTO QC</h3>${table(['Order','Reason','QC grade','Status'],DB.returns.map(r=>`<tr><td>${esc(r.order)}</td><td>${esc(r.reason)}</td><td>${esc(r.qc_grade)}</td><td>${esc(r.status)}</td></tr>`))}
+ <h3>Returns / RTO QC</h3>${table(['Order','Reason','QC grade','Status'],DB.returns.map(r=>`<tr><td>${esc(r.order)}</td><td>${esc(r.reason)}</td><td>${esc(r.qc_grade)}</td><td>${esc(r.status)}</td></tr>`),'No returns yet.')}
  <p class="muted">Batch/lot traceability (supplier → SKU → order) is in the DB schema (<code>batches</code> table) and activates with real stock lots. GST filing figures must be reconciled with your CA — this portal is an operations record, not a filing.</p>`;
 }
 function viewAudit(){
  return `<h2>Audit Log</h2><p class="muted">Every login, edit, export and stage change. In live mode this table is append-only (no update/delete policies).</p>
- ${table(['When','Actor','Action'],DB.audit.map(a=>`<tr><td>${esc(new Date(a.at).toLocaleString('en-IN'))}</td><td>${esc(a.actor)}</td><td>${esc(a.action)}</td></tr>`))}`;
+ ${table(['When','Actor','Action'],DB.audit.map(a=>`<tr><td>${esc(new Date(a.at).toLocaleString('en-IN'))}</td><td>${esc(a.actor)}</td><td>${esc(a.action)}</td></tr>`),'No audit entries yet.')}`;
 }
 function viewSecurity(){
  return `<h2>Security</h2><div class="grid2">
@@ -272,7 +270,7 @@ function viewSecurity(){
  <li>Separate Neon project (isolated from FitBuddies/Ashvions)</li>
  <li>noindex/nofollow + robots disallow; unlinked subdomain</li>
  <li>30-minute idle auto-lock; append-only audit log</li></ul></div>
- <div class="card"><b style="font-size:1.1rem">Current mode</b><p>${demo?'<span class="tag warn">DEMO</span> config.js is empty, so illustrative data only, stored in this browser. Follow README to connect Neon and go live securely.':'<span class="tag ok">LIVE</span> Connected to Neon with RLS. Signed in as '+esc(user?.email||'')}</p>
+ <div class="card"><b style="font-size:1.1rem">Current mode</b><p>${demo?'<span class="tag warn">DEMO</span> config.js is empty, so empty demo data only, stored in this browser. Follow README to connect Neon and go live securely.':'<span class="tag ok">LIVE</span> Connected to Neon with RLS. Signed in as '+esc(user?.email||'')}</p>
  <p class="small muted">Backups: Neon free tier has up to 6-hour instant restore; export CSVs regularly and upgrade before real orders if longer history is needed. If a device is lost: change password and revoke sessions in Neon Console → Auth.</p></div></div>`;
 }
 const VIEWS={'Dashboard':viewDashboard,'Products':viewProducts,'Inventory':viewInventory,'Order Pipeline':viewPipeline,'Orders':viewOrders,'Sales Ledger':viewLedger,'Sales Report':viewReport,'Collections':viewCollections,'Accounting':viewAccounting,'Invoices':viewInvoices,'Reconcile':viewReconcile,'Weaver Ledger':viewWeaver,'GST & Returns':viewGstReturns,'Audit Log':viewAudit,'Security':viewSecurity};
@@ -284,8 +282,7 @@ function render(){
  if(tab==='Inventory')$$('#main [data-adj]').forEach(b=>b.onclick=()=>{const[id,d]=b.dataset.adj.split(':');const p=DB.products.find(x=>x.id===id);p.stock=Math.max(0,p.stock+Number(d));audit(`Stock ${d>0?'+':''}${d} ${p.sku} (adjustment)`);saveDB();render()});
  if(tab==='Order Pipeline'||tab==='Orders')$$('#main [data-order]').forEach(b=>b.onclick=()=>orderModal(DB.orders.find(o=>o.id===b.dataset.order)));
  if(tab==='Orders'){$('#exp-orders').onclick=()=>exportCSV('kamakshi-orders.csv',DB.orders);
-  $('#clear-samples').onclick=()=>{if(confirm('Delete sample orders?')){DB.orders=DB.orders.filter(o=>!o.illustrative);audit('Deleted sample orders');saveDB();render()}};
-  $('#add-order').onclick=()=>{const no='KH-'+(1000+DB.orders.length+1);DB.orders.unshift({id:'o'+Date.now(),no,date:new Date().toISOString().slice(0,10),customer:'New customer',channel:'Website',product:DB.products[0]?.name||'Kasavu',qty:1,gross:DB.products[0]?.price||0,discount:0,shipping:0,gst_rate:5,weaver_cost:Math.round((DB.products[0]?.price||0)*0.7),fees:0,payment:'UPI',payment_status:'Pending',stage:'New',awb:'',courier:'',state:'Kerala'});audit('Added order '+no);saveDB();render()};}
+  $('#add-order').onclick=()=>{if(!DB.products.length){alert('Add your first piece in Products before creating an order.');return}const no='KH-'+(1000+DB.orders.length+1);DB.orders.unshift({id:'o'+Date.now(),no,date:new Date().toISOString().slice(0,10),customer:'New customer',channel:'Website',product:DB.products[0]?.name||'Kasavu',qty:1,gross:DB.products[0]?.price||0,discount:0,shipping:0,gst_rate:5,weaver_cost:Math.round((DB.products[0]?.price||0)*0.7),fees:0,payment:'UPI',payment_status:'Pending',stage:'New',awb:'',courier:'',state:'Kerala'});audit('Added order '+no);saveDB();render()};}
  if(tab==='Sales Ledger')$('#exp-ledger').onclick=()=>exportCSV('kamakshi-sales-ledger.csv',DB.orders.map(o=>({order:o.no,date:o.date,channel:o.channel,...orderMath(o),weaver_cost:o.weaver_cost,fees:o.fees})));
  if(tab==='Accounting'){$('#exp-acc').onclick=()=>exportCSV('kamakshi-ledger.csv',DB.orders);
   $('#add-expense').onclick=()=>{const head=prompt('Expense head');const amt=Number(prompt('Amount ₹'));if(head&&amt){DB.expenses.unshift({id:'e'+Date.now(),date:new Date().toISOString().slice(0,10),head,amount:amt});audit('Expense '+head+' '+INR(amt));saveDB();render()}};}
@@ -324,8 +321,8 @@ async function syncFromNeon(){
   const [prods,ords]=await Promise.all([
     dataFetch('/products?select=*&order=sort_order.asc'),
     dataFetch('/orders?select=*&order=order_date.desc')]);
-  if(prods?.length)DB.products=prods.map(p=>({...p,gi:p.gi_status}));
-  if(ords?.length)DB.orders=ords.map(o=>({...o,no:o.order_no,date:o.order_date,product:o.order_no,qty:1,payment:o.payment_method}));
+  DB.products=(prods||[]).filter(p=>!p.illustrative).map(p=>({...p,gi:p.gi_status}));
+  DB.orders=(ords||[]).filter(o=>!o.illustrative).map(o=>({...o,no:o.order_no,date:o.order_date,product:o.order_no,qty:1,payment:o.payment_method}));
   await dataFetch('/audit_log',{method:'POST',body:JSON.stringify({actor:user?.email,action:'Portal data sync'})});
   $('#sync-state').textContent='Live · synced with Neon (RLS protected)';
   render();
@@ -369,7 +366,7 @@ async function lock(msg){
 }
 $('#lock-btn').onclick=()=>{audit('Signed out / locked');lock('')}
 function enterApp(){ clearAuthFields();$('#login').hidden=true;$('#app').hidden=false;$('#boot').style.display='none';
- $('#who').textContent=demo?'Demo mode (illustrative)':(user?.email||'');render();armIdle();syncFromNeon(); }
+ $('#who').textContent=demo?'Demo mode (empty)':(user?.email||'');render();armIdle();syncFromNeon(); }
 function allowlisted(email){
  return !cfg.ADMIN_EMAIL||String(email||'').toLowerCase()===cfg.ADMIN_EMAIL.toLowerCase();
 }
@@ -478,7 +475,7 @@ $('#demo-btn').onclick=()=>{audit('Entered demo mode');enterApp();};
 (async()=>{
  clearAuthFields();
  $('#boot').style.display='none';$('#login').hidden=false;
- if(demo){$('#mode-banner').innerHTML='<b>Demo mode</b> — Neon not connected yet. Illustrative data only. See README to go live securely.';
+ if(demo){$('#mode-banner').innerHTML='<b>Demo mode</b> — Neon not connected yet. Empty data — no demo numbers. See README to go live securely.';
    $('#mode-banner').hidden=false;$('#demo-btn').hidden=false;}
  else{
    setAuthMode('signin','');clearAuthFields();
