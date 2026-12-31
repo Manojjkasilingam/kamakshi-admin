@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow,noarchive">
+<meta name="color-scheme" content="light">
+<meta name="theme-color" content="#4a0e18">
+<title>Kamakshi Handlooms — Palace Ledger (Private)</title>
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="boot">Opening the Palace Ledger…</div>
+
+<!-- LOGIN -->
+<section id="login" hidden>
+  <div class="login-card">
+    <div class="crest">♛</div>
+    <h1>Kamakshi Handlooms</h1>
+    <p class="sub">The Palace of Kasavu · Private Admin Portal</p>
+    <p id="mode-banner" class="banner"></p>
+    <form id="login-form">
+      <label>Email<input id="email" type="email" autocomplete="username" required placeholder="you@example.com"></label>
+      <label>Password<input id="password" type="password" autocomplete="current-password" required placeholder="••••••••"></label>
+      <label id="totp-wrap" hidden>Email code (6 digits)<input id="totp" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="123456"></label>
+      <button class="gold" type="submit" id="login-btn">Sign in securely</button>
+      <button class="ghost" type="button" id="demo-btn" hidden>Enter demo — illustrative data only</button>
+      <p id="login-msg" role="alert"></p>
+    </form>
+    <div id="mfa-enrol" hidden>
+      <h3>Second step: email code</h3>
+      <p>Neon Managed Better Auth does not offer authenticator-app (TOTP) MFA yet — it is on Neon's roadmap. Until it ships, this portal requires a one-time code emailed to the admin address after the password. Enter it above and press Sign in again.</p>
+    </div>
+    <p class="small muted">Private portal. Authorised admin only. All access is logged.<br>Session auto-locks after 30 minutes idle.</p>
+  </div>
+</section>
+
+<!-- APP -->
+<div id="app" hidden>
+  <header>
+    <div class="brand"><span class="crest-sm">♛</span><div><strong>Kamakshi Handlooms</strong><small>Palace Ledger · Private</small></div></div>
+    <div class="head-actions">
+      <span id="who" class="small"></span>
+      <button id="lock-btn" class="ghost light">Lock / Sign out</button>
+    </div>
+  </header>
+  <nav id="tabs" aria-label="Modules"></nav>
+  <main id="main" tabindex="-1"></main>
+  <footer>Kasavu + Tamil Nadu cotton only · No silk · Illustrative seed data is labelled · <span id="sync-state"></span></footer>
+</div>
+
+<div id="modal" hidden><div class="modal-card"><button id="modal-close" aria-label="Close">×</button><div id="modal-body"></div></div></div>
+
+<script src="config.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
