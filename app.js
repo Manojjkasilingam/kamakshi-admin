@@ -45,7 +45,7 @@ function loadDB(){
  DB.audit=(DB.audit||[]).filter(x=>!/demo seed|illustrative/i.test(x.action||''));
  try{localStorage.setItem('kamakshi-admin-demo',JSON.stringify(DB))}catch(e){}
 }
-function saveDB(){if(demo)localStorage.setItem('kamakshi-admin-demo',JSON.stringify(DB));$('#sync-state').textContent=demo?'Demo mode — empty data, saved in this browser only':'Connected to Neon (RLS protected)';}
+function saveDB(){if(demo)localStorage.setItem('kamakshi-admin-demo',JSON.stringify(DB));$('#sync-state').textContent='';}
 loadDB();
 function audit(action){DB.audit.unshift({id:'a'+Date.now(),at:new Date().toISOString(),actor:user?.email||'demo',action});saveDB();}
 
@@ -324,9 +324,9 @@ async function syncFromNeon(){
   DB.products=(prods||[]).filter(p=>!p.illustrative).map(p=>({...p,gi:p.gi_status}));
   DB.orders=(ords||[]).filter(o=>!o.illustrative).map(o=>({...o,no:o.order_no,date:o.order_date,product:o.order_no,qty:1,payment:o.payment_method}));
   await dataFetch('/audit_log',{method:'POST',body:JSON.stringify({actor:user?.email,action:'Portal data sync'})});
-  $('#sync-state').textContent='Live · synced with Neon (RLS protected)';
+  $('#sync-state').textContent='';
   render();
- }catch(err){$('#sync-state').textContent='Live login OK, data sync failed: '+(err.message||err);}
+ }catch(err){$('#sync-state').textContent='Sync issue — tell Flint: '+(err.message||err);}
 }
 async function pushProduct(p){
  if(demo)return;
