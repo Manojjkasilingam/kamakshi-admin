@@ -16,11 +16,91 @@ const INR=n=>'₹'+num(n).toLocaleString('en-IN',{maximumFractionDigits:0});
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const COURTS=['Temple Morning','Onam','Wedding Guest','Festival Evening','Grihapravesham','Everyday Grace'];
 const WEAVES=['Single Mundu','Double Mundu','Kara Border','Tissue Kasavu','TN Cotton — Negamam','TN Cotton — Kovai Kora'];
+/* SKU codes: KH-<weave code>-<sequential number>, e.g. KH-SM-001.
+   Kasavu weaves SM/DM/KB/TK; Tamil Nadu cotton NG/KK. */
+const WEAVE_SKU_CODES={'Single Mundu':'SM','Double Mundu':'DM','Kara Border':'KB','Tissue Kasavu':'TK','TN Cotton — Negamam':'NG','TN Cotton — Kovai Kora':'KK'};
+function nextSku(weave,excludeId){
+ const code=WEAVE_SKU_CODES[weave]||'KS', prefix='KH-'+code+'-';
+ const re=new RegExp('^'+prefix+'(\\d+)$','i'); let max=0;
+ (DB.products||[]).forEach(x=>{if(excludeId&&x.id===excludeId)return;const m=re.exec(String(x.sku||'').trim());if(m)max=Math.max(max,parseInt(m[1],10))});
+ return prefix+String(max+1).padStart(3,'0');
+}
+function skuTaken(sku,excludeId){
+ const v=String(sku||'').trim().toLowerCase();
+ return (DB.products||[]).some(x=>x.id!==excludeId&&String(x.sku||'').trim().toLowerCase()===v);
+}
+/* ---------- auto-generated document codes ----------
+   Every code is PREFIX-YEAR-SEQUENCE (INV-2027-0001). Sequence is the max
+   of existing records and a persisted counter, so deleting a record does
+   not cause its number to be reused on this device. Codes stay editable;
+   uniqueness is validated before save. */
+const CODE_PREFIX={order:'ORD',quotation:'QT',proforma:'QT',invoice:'INV',credit:'CN',debit:'DN',
+ challan:'DC',payout:'PAY',receipt:'RCPT',po:'PO',grn:'GRN',batch:'BATCH',return:'RET',rto:'RTO',
+ expense:'EXP',settlement:'STL',weaver:'WVR'};
+const DOC_KIND={'Quotation':'quotation','Proforma':'proforma','Tax Invoice':'invoice','Credit Note':'credit',
+ 'Debit Note':'debit','Delivery Challan':'challan','Weaver Payout Statement':'payout','Payment Receipt':'receipt'};
+function codeRecords(kind){
+ const inv=DB.invoices||[];
+ switch(kind){
+  case 'order':return (DB.orders||[]).map(o=>o.no);
+  case 'po':return (DB.purchase_orders||[]).map(x=>x.no);
+  case 'grn':return (DB.grns||[]).map(x=>x.no);
+  case 'batch':return (DB.batches||[]).map(x=>x.code);
+  case 'return':case 'rto':return (DB.returns||[]).map(x=>x.ref);
+  case 'expense':return (DB.expenses||[]).map(x=>x.no);
+  case 'settlement':return (DB.settlements||[]).map(x=>x.ref);
+  case 'weaver':return (DB.weavers||[]).map(x=>x.code);
+  case 'receipt':return [...inv.map(i=>i.no),...(DB.payments||[]).map(x=>x.ref)];
+  default:return inv.map(i=>i.no); // all billing documents share one register
+ }
+}
+function readCounters(){try{return JSON.parse(localStorage.getItem('kamakshi-counters-v1'))||{}}catch(e){return{}}}
+function bumpCounter(code){
+ const m=/^([A-Z]+)-(\d{4})-(\d+)$/i.exec(String(code||'').trim()); if(!m)return;
+ const key=m[1].toUpperCase()+'-'+m[2], n=parseInt(m[3],10), c=readCounters();
+ if(n>(c[key]||0)){c[key]=n;try{localStorage.setItem('kamakshi-counters-v1',JSON.stringify(c))}catch(e){}}
+}
+function nextCode(kind,year=new Date().getFullYear()){
+ const prefix=CODE_PREFIX[kind]||'DOC';
+ const re=new RegExp('^'+prefix+'-'+year+'-(\\d+)$','i');
+ const legacy=new RegExp('^KH/'+prefix+'/'+year+'/(\\d+)$','i'); // old KH/INV/2026/0001
+ let max=readCounters()[prefix+'-'+year]||0;
+ codeRecords(kind).forEach(v=>{const m=re.exec(String(v||'').trim())||legacy.exec(String(v||'').trim());
+  if(m)max=Math.max(max,parseInt(m[1],10))});
+ if(kind==='order')(DB.orders||[]).forEach(o=>{const m=/^KH-(\d+)$/.exec(String(o.no||''));if(m)max=Math.max(max,parseInt(m[1],10)-1000)});
+ return prefix+'-'+year+'-'+String(max+1).padStart(4,'0');
+}
+function codeTaken(kind,code){
+ const v=String(code||'').trim().toLowerCase();
+ return codeRecords(kind).some(x=>String(x||'').trim().toLowerCase()===v);
+}
+function codeField(label,kind){
+ return `<label>${label}<input name="code" id="f-code" value="${nextCode(kind)}" required autocomplete="off" spellcheck="false">
+ <small class="hint">Auto-generated — you can edit it, but it must be unique and numbers are never reused.</small>
+ <small class="field-error" id="f-code-error" role="alert" hidden></small></label>`;
+}
+function wireCode(kind){
+ const input=$('#f-code'),err=$('#f-code-error'); let touched=false;
+ const check=()=>{const v=input.value.trim();let msg='';
+  if(!v)msg='Code is required — leave the auto-generated code or type your own.';
+  else if(/\s/.test(v))msg='Code cannot contain spaces — e.g. '+nextCode(kind)+'.';
+  else if(codeTaken(kind,v))msg=`${v.toUpperCase()} is already used. Choose a different code — try ${nextCode(kind)}.`;
+  err.textContent=msg;err.hidden=!msg;input.setAttribute('aria-invalid',msg?'true':'false');return !msg};
+ input.addEventListener('input',()=>{touched=true;check()});
+ return{check,isTouched:()=>touched,
+  refresh(newKind){kind=newKind;if(!touched)input.value=nextCode(kind);check()},
+  value(){input.value=input.value.trim().toUpperCase();return input.value}};
+}
+function simpleForm(title,fieldsHtml,onSave){
+ modal(`<h3>${title}</h3><form id="sf">${fieldsHtml}<button class="gold">Save</button></form>`);
+ $('#sf').onsubmit=e=>{e.preventDefault();onSave(Object.fromEntries(new FormData(e.target)),e.target)};
+}
+const today=()=>new Date().toISOString().slice(0,10);
 const STAGES=['New','Confirmed','QC Photo Pending','Packed','Dispatched','In Transit','Out for Delivery','Delivered','Return Window','Payout Due','Completed','NDR','RTO','Return','Cancelled','On Hold'];
 
 /* ---------- clean accounts: NO demo numbers anywhere ---------- */
 const emptyDB=()=>({products:[],orders:[],payments:[],expenses:[],settlements:[],
- weavers:[],purchase_orders:[],invoices:[],returns:[],audit:[],
+ weavers:[],purchase_orders:[],grns:[],batches:[],invoices:[],returns:[],audit:[],
  settings:{margin_pct:30,gst_rate:5,payout_days:7,low_stock:3}});
 const seed=emptyDB();
 let DB;
@@ -117,17 +197,45 @@ function productRows(){
  $$('#product-list [data-del]').forEach(b=>b.onclick=()=>{if(confirm('Delete this product?')){DB.products=DB.products.filter(p=>p.id!==b.dataset.del);audit('Deleted product');saveDB();render()}});
 }
 function productForm(p={}){
+ const isNew=!p.id;
+ const startWeave=p.weave||WEAVES[0];
+ const startSku=isNew?nextSku(startWeave):(p.sku||'');
  modal(`<h3>${p.id?'Edit':'Add'} product</h3><form id="pf">
- ${[['sku','SKU'],['name','Name'],['price','Price ₹'],['compare_price','Compare price ₹'],['colour','Colour'],['border','Border'],['fabric','Fabric'],['weaver','Weaver / Society'],['origin','Origin village'],['stock','Stock qty']].map(([k,l])=>`<label>${l}<input name="${k}" value="${esc(p[k]??'')}" ${['price','compare_price','stock'].includes(k)?'type="number"':''} required></label>`).join('')}
+ <label>SKU<input name="sku" id="pf-sku" value="${esc(startSku)}" required autocomplete="off" spellcheck="false">
+ <small class="hint">Auto-generated product code — e.g. KH-SM-001 (Kamakshi Handlooms · Single Mundu · piece 1). Codes: SM Single Mundu, DM Double Mundu, KB Kara Border, TK Tissue Kasavu, NG Negamam, KK Kovai Kora. You can edit it, but every SKU must be unique.</small>
+ <small class="field-error" id="pf-sku-error" role="alert" hidden></small></label>
+ ${[['name','Name'],['price','Price ₹'],['compare_price','Compare price ₹'],['colour','Colour'],['border','Border'],['fabric','Fabric'],['weaver','Weaver / Society'],['origin','Origin village'],['stock','Stock qty']].map(([k,l])=>`<label>${l}<input name="${k}" value="${esc(p[k]??'')}" ${['price','compare_price','stock'].includes(k)?'type="number"':''} required></label>`).join('')}
  <label>Occasion court<select name="court">${COURTS.map(c=>`<option ${p.court===c?'selected':''}>${c}</option>`).join('')}</select></label>
- <label>Weave<select name="weave">${WEAVES.map(c=>`<option ${p.weave===c?'selected':''}>${c}</option>`).join('')}</select></label>
+ <label>Weave<select name="weave" id="pf-weave">${WEAVES.map(c=>`<option ${startWeave===c?'selected':''}>${c}</option>`).join('')}</select></label>
  <label>Zari (honest label)<select name="zari">${['Real zari (certified)','Tested zari','Imitation zari (labelled)','No zari'].map(c=>`<option ${p.zari===c?'selected':''}>${c}</option>`).join('')}</select></label>
  <label>Status<select name="status">${['draft','published','sold_out'].map(c=>`<option ${p.status===c?'selected':''}>${c}</option>`).join('')}</select></label>
  <label><input type="checkbox" name="featured_finest" ${p.featured_finest?'checked':''} style="width:auto"> Finest Pieces</label>
  <label><input type="checkbox" name="featured_rail" ${p.featured_rail?'checked':''} style="width:auto"> Royal Rail</label>
  <label><input type="checkbox" name="featured_court" ${p.featured_court?'checked':''} style="width:auto"> Six Courts</label>
  <button class="gold">Save product</button></form>`);
- $('#pf').onsubmit=e=>{e.preventDefault();const f=new FormData(e.target);const d=Object.fromEntries(f);
+ const skuInput=$('#pf-sku'), weaveSelect=$('#pf-weave'), skuError=$('#pf-sku-error');
+ // Existing products keep their SKU; new ones auto-update with weave
+ // until the owner types in the SKU field themselves.
+ let skuTouched=!isNew;
+ const checkSku=()=>{
+  const v=skuInput.value.trim();
+  let msg='';
+  if(!v)msg='SKU is required — leave the auto-generated code or type your own.';
+  else if(/\s/.test(v))msg='SKU cannot contain spaces — use letters, numbers and hyphens, e.g. KH-SM-001.';
+  else if(skuTaken(v,p.id))msg=`SKU ${v.toUpperCase()} is already used by another product. Choose a different code — try ${nextSku(weaveSelect.value,p.id)}.`;
+  skuError.textContent=msg; skuError.hidden=!msg;
+  skuInput.setAttribute('aria-invalid',msg?'true':'false');
+  return !msg;
+ };
+ skuInput.addEventListener('input',()=>{skuTouched=true;checkSku()});
+ weaveSelect.addEventListener('change',()=>{
+  if(!skuTouched)skuInput.value=nextSku(weaveSelect.value,p.id);
+  checkSku();
+ });
+ $('#pf').onsubmit=e=>{e.preventDefault();
+  skuInput.value=skuInput.value.trim().toUpperCase();
+  if(!checkSku()){skuInput.focus();return}
+  const f=new FormData(e.target);const d=Object.fromEntries(f);
   ['price','compare_price','stock'].forEach(k=>d[k]=Number(d[k]));
   ['featured_finest','featured_rail','featured_court'].forEach(k=>d[k]=f.has(k));
   if(p.id)Object.assign(p,d);else DB.products.unshift({id:'p'+Date.now(),reserved:0,sold:0,gi:'Pending verification',handloom_mark:'Pending',...d});
@@ -192,7 +300,7 @@ function viewCollections(){
  <div class="cards"><div class="card">Received<b>${INR(sum(DB.payments,p=>p.amount))}</b></div>
  <div class="card">Pending<b>${INR(DB.orders.filter(o=>o.payment_status!=='Paid').reduce((t,o)=>t+orderMath(o).net,0))}</b></div>
  <div class="card">Payouts in window<b>${INR(sum(due,o=>o.weaver_cost))}</b>${due.length} orders</div></div>
- <h3>Payments</h3>${table(['Order','Amount','Method','Date','Status'],DB.payments.map(p=>`<tr><td>${esc(p.order)}</td><td>${INR(p.amount)}</td><td>${esc(p.method)}</td><td>${esc(p.date)}</td><td>${esc(p.status)}</td></tr>`),'No payments received yet.')}
+ <h3>Payments</h3><div class="toolbar"><button class="small" id="add-payment">+ Record payment</button></div>${table(['Receipt','Order','Amount','Method','Date','Status'],DB.payments.map(p=>`<tr><td>${esc(p.ref||'—')}</td><td>${esc(p.order)}</td><td>${INR(p.amount)}</td><td>${esc(p.method)}</td><td>${esc(p.date)}</td><td>${esc(p.status)}</td></tr>`),'No payments received yet.')}
  <h3>Payout queue</h3>${table(['Order','Stage','Weaver payout'],due.map(o=>`<tr><td>${esc(o.no)}</td><td>${esc(o.stage)}</td><td>${INR(o.weaver_cost)}</td></tr>`),'No payouts due.')}`;
 }
 function viewAccounting(){
@@ -203,21 +311,29 @@ function viewAccounting(){
  <div class="card">CM2<b>${INR(cm2)}</b></div><div class="card">Expenses<b>${INR(exp)}</b></div>
  <div class="card">Profit estimate<b>${INR(cm2-exp)}</b>CM2 − expenses</div></div>
  <h3>Expenses</h3><div class="toolbar"><button class="small" id="add-expense">+ Add expense</button><button class="small" id="exp-acc">Export ledger CSV</button></div>
- ${table(['Date','Head','Amount'],DB.expenses.map(e=>`<tr><td>${esc(e.date)}</td><td>${esc(e.head)}</td><td>${INR(e.amount)}</td></tr>`),'No expenses recorded yet.')}
+ ${table(['Voucher','Date','Head','Amount'],DB.expenses.map(e=>`<tr><td>${esc(e.no||'—')}</td><td>${esc(e.date)}</td><td>${esc(e.head)}</td><td>${INR(e.amount)}</td></tr>`),'No expenses recorded yet.')}
  <h3>Settings</h3><p>Margin floor ${DB.settings.margin_pct}% · GST ${DB.settings.gst_rate}% · Payout T+${DB.settings.payout_days} · Low stock ≤ ${DB.settings.low_stock} <span class="muted">(editable in DB settings table when live)</span></p>`;
 }
 function amountWords(n){return INR(n)+' only (amount in words to be finalised with CA-approved format at launch)'}
 function viewInvoices(){
  return `<h2>Invoicing & Billing</h2><p class="muted">GST tax invoice / proforma / credit note / delivery challan / weaver payout statement / receipt. Seller GSTIN + IRN fields are placeholders until registration — do not issue live tax invoices until CA confirms.</p>
  <div class="toolbar"><select id="inv-order">${DB.orders.length?DB.orders.map(o=>`<option value="${o.id}">${esc(o.no)} — ${esc(o.customer)}</option>`).join(''):'<option value="">No orders yet</option>'}</select>
- <select id="inv-type"><option>Tax Invoice</option><option>Proforma</option><option>Credit Note</option><option>Delivery Challan</option><option>Weaver Payout Statement</option><option>Payment Receipt</option></select>
- <button class="small" id="gen-inv">Generate & print</button></div>
+ <select id="inv-type"><option>Tax Invoice</option><option>Quotation</option><option>Proforma</option><option>Credit Note</option><option>Debit Note</option><option>Delivery Challan</option><option>Weaver Payout Statement</option><option>Payment Receipt</option></select>
+ <label>Document no.<input id="inv-no" value="${nextCode('invoice')}" autocomplete="off" spellcheck="false" style="width:170px"></label>
+ <button class="small" id="gen-inv">Generate & print</button>
+ <small class="hint">Document number is auto-generated per type (INV / QT / CN / DN / DC / PAY / RCPT) and editable; it must be unique.</small>
+ <small class="field-error" id="inv-no-error" role="alert" hidden></small></div>
  ${table(['Invoice','Type','Order','Total','Date'],DB.invoices.map(i=>`<tr><td>${esc(i.no)}</td><td>${esc(i.type)}</td><td>${esc(i.order)}</td><td>${INR(i.total)}</td><td>${esc(i.date)}</td></tr>`),'No invoices yet.')}`;
 }
 function generateInvoice(){
  const o=DB.orders.find(x=>x.id===$('#inv-order').value); if(!o)return;
- const type=$('#inv-type').value,m=orderMath(o);
- const no='KH/'+(type==='Credit Note'?'CN':type==='Delivery Challan'?'DC':'INV')+'/2026/'+String(DB.invoices.length+1).padStart(4,'0');
+ const type=$('#inv-type').value,m=orderMath(o),kind=DOC_KIND[type]||'invoice';
+ const noInput=$('#inv-no'); noInput.value=noInput.value.trim().toUpperCase();
+ const no=noInput.value, err=$('#inv-no-error');
+ if(!no||/\s/.test(no)||codeTaken(kind,no)){
+  err.textContent=!no?'Document number is required.':/\s/.test(no)?'Document number cannot contain spaces.':`${no} is already used. Choose a different number — try ${nextCode(kind)}.`;
+  err.hidden=false;noInput.focus();return}
+ err.hidden=true; bumpCounter(no);
  const intra=['Kerala'].includes(o.state); // seller state placeholder — confirm with CA
  const taxRows=intra?`<tr><td>CGST ${(o.gst_rate/2)}%</td><td>${INR(m.gst/2)}</td></tr><tr><td>SGST ${(o.gst_rate/2)}%</td><td>${INR(m.gst/2)}</td></tr>`
                      :`<tr><td>IGST ${o.gst_rate}%</td><td>${INR(m.gst)}</td></tr>`;
@@ -237,14 +353,16 @@ function viewReconcile(){
  return `<h2>Settlement Reconciliation</h2><p class="muted">Order → payment → settlement → bank. Fees, GST on fees, TCS/TDS, short/excess and unmatched ageing.</p>
  <div class="toolbar"><button class="small" id="add-settle">+ Add settlement</button><button class="small" id="exp-settle">Export CSV</button>
  <label class="small">Import settlement CSV <input type="file" id="imp-settle" accept=".csv" style="width:auto"></label></div>
- ${table(['Date','Source','Order','Gross','Fees','GST on fees','TCS','Net credited','UTR','Status'],
- DB.settlements.map(s=>`<tr><td>${esc(s.date)}</td><td>${esc(s.source)}</td><td>${esc(s.order)}</td><td>${INR(s.gross)}</td><td>${INR(s.fees)}</td><td>${INR(s.gst_on_fees)}</td><td>${INR(s.tcs)}</td><td><b>${INR(s.net)}</b></td><td>${esc(s.utr||'—')}</td><td><span class="tag ${s.status==='Matched'?'ok':'warn'}">${esc(s.status)}</span></td></tr>`),'No settlements yet.')}
+ ${table(['Ref','Date','Source','Order','Gross','Fees','GST on fees','TCS','Net credited','UTR','Status'],
+ DB.settlements.map(s=>`<tr><td>${esc(s.ref||'—')}</td><td>${esc(s.date)}</td><td>${esc(s.source)}</td><td>${esc(s.order)}</td><td>${INR(s.gross)}</td><td>${INR(s.fees)}</td><td>${INR(s.gst_on_fees)}</td><td>${INR(s.tcs)}</td><td><b>${INR(s.net)}</b></td><td>${esc(s.utr||'—')}</td><td><span class="tag ${s.status==='Matched'?'ok':'warn'}">${esc(s.status)}</span></td></tr>`),'No settlements yet.')}
  <h3>Unmatched orders (no settlement yet)</h3>${table(['Order','Net','Payment'],DB.orders.filter(o=>!DB.settlements.some(s=>s.order===o.no)).map(o=>`<tr><td>${esc(o.no)}</td><td>${INR(orderMath(o).net)}</td><td>${esc(o.payment)}/${esc(o.payment_status)}</td></tr>`),'Nothing unmatched.')}`;
 }
 function viewWeaver(){
  return `<h2>Weaver / Society Ledger</h2><p class="muted">Consignment partners, PO → GRN → supplier invoice three-way match, advances, payables ageing, payout statements.</p>
- ${table(['Partner','Type','Place','Terms','Balance due'],DB.weavers.map(w=>`<tr><td>${esc(w.name)}</td><td>${esc(w.type)}</td><td>${esc(w.place)}</td><td>${esc(w.terms)}</td><td><b>${INR(w.balance_due)}</b></td></tr>`),'No weaver / society partners yet.')}
- <h3>Purchase orders</h3>${table(['PO','Supplier','Item','Amount','Status'],DB.purchase_orders.map(p=>`<tr><td>${esc(p.no)}</td><td>${esc(p.supplier)}</td><td>${esc(p.item)}</td><td>${INR(p.amount)}</td><td>${esc(p.status)}</td></tr>`),'No purchase orders yet.')}`;
+ <div class="toolbar"><button class="small" id="add-weaver">+ Add partner</button><button class="small" id="add-po">+ Add purchase order</button><button class="small" id="add-grn">+ Add GRN (goods received)</button></div>
+ ${table(['Code','Partner','Type','Place','Terms','Balance due'],DB.weavers.map(w=>`<tr><td>${esc(w.code||'—')}</td><td>${esc(w.name)}</td><td>${esc(w.type)}</td><td>${esc(w.place)}</td><td>${esc(w.terms)}</td><td><b>${INR(w.balance_due)}</b></td></tr>`),'No weaver / society partners yet.')}
+ <h3>Purchase orders</h3>${table(['PO','Supplier','Item','Amount','Status'],DB.purchase_orders.map(p=>`<tr><td>${esc(p.no)}</td><td>${esc(p.supplier)}</td><td>${esc(p.item)}</td><td>${INR(p.amount)}</td><td>${esc(p.status)}</td></tr>`),'No purchase orders yet.')}
+ <h3>Goods received (GRN)</h3>${table(['GRN','Date','Against PO','Supplier','Item','Qty','QC'],(DB.grns||[]).map(g=>`<tr><td>${esc(g.no)}</td><td>${esc(g.date)}</td><td>${esc(g.po||'—')}</td><td>${esc(g.supplier)}</td><td>${esc(g.item)}</td><td>${esc(g.qty)}</td><td>${esc(g.qc)}</td></tr>`),'No goods received yet.')}`;
 }
 function viewGstReturns(){
  const gst=sum(DB.orders,o=>orderMath(o).gst);
@@ -252,8 +370,10 @@ function viewGstReturns(){
  <div class="cards"><div class="card">Output GST (sales)<b>${INR(gst)}</b></div>
  <div class="card">Input GST / ITC<b>—</b>enter from supplier invoices</div>
  <div class="card">TCS in settlements<b>${INR(sum(DB.settlements,s=>s.tcs))}</b></div></div>
- <h3>Returns / RTO QC</h3>${table(['Order','Reason','QC grade','Status'],DB.returns.map(r=>`<tr><td>${esc(r.order)}</td><td>${esc(r.reason)}</td><td>${esc(r.qc_grade)}</td><td>${esc(r.status)}</td></tr>`),'No returns yet.')}
- <p class="muted">Batch/lot traceability (supplier → SKU → order) is in the DB schema (<code>batches</code> table) and activates with real stock lots. GST filing figures must be reconciled with your CA — this portal is an operations record, not a filing.</p>`;
+ <div class="toolbar"><button class="small" id="add-return">+ Add return / RTO</button><button class="small" id="add-batch">+ Add batch / lot</button></div>
+ <h3>Returns / RTO QC</h3>${table(['Reference','Order','Reason','QC grade','Status'],DB.returns.map(r=>`<tr><td>${esc(r.ref||'—')}</td><td>${esc(r.order)}</td><td>${esc(r.reason)}</td><td>${esc(r.qc_grade)}</td><td>${esc(r.status)}</td></tr>`),'No returns yet.')}
+ <h3>Batches / lots</h3>${table(['Batch code','Date','SKU','Supplier','Qty'],(DB.batches||[]).map(b=>`<tr><td>${esc(b.code)}</td><td>${esc(b.date)}</td><td>${esc(b.sku)}</td><td>${esc(b.supplier)}</td><td>${esc(b.qty)}</td></tr>`),'No batches yet.')}
+ <p class="muted">Batch/lot traceability: supplier → batch → SKU → order. GST filing figures must be reconciled with your CA — this portal is an operations record, not a filing.</p>`;
 }
 function viewAudit(){
  return `<h2>Audit Log</h2><p class="muted">Every login, edit, export and stage change. In live mode this table is append-only (no update/delete policies).</p>
@@ -278,18 +398,94 @@ function render(){
  renderTabs();$('#main').innerHTML=VIEWS[tab]();saveDB();
  if(tab==='Products'){productRows();$('#q').oninput=productRows;$('#f-status').onchange=productRows;
   $('#add-product').onclick=()=>productForm();$('#exp-products').onclick=()=>exportCSV('kamakshi-products.csv',DB.products);
-  $('#imp-products').onchange=async e=>{const rows=parseCSV(await e.target.files[0].text());rows.forEach(r=>DB.products.unshift({id:'p'+Date.now()+Math.random(),reserved:0,sold:0,status:'draft',...r,price:Number(r.price||0),stock:Number(r.stock||0)}));audit('Imported '+rows.length+' products CSV');saveDB();render()};}
+  $('#imp-products').onchange=async e=>{const rows=parseCSV(await e.target.files[0].text());rows.forEach(r=>{if(!r.sku||skuTaken(r.sku))r.sku=nextSku(r.weave||WEAVES[0]);bumpCounter(r.sku);DB.products.unshift({id:'p'+Date.now()+Math.random(),reserved:0,sold:0,status:'draft',...r,price:Number(r.price||0),stock:Number(r.stock||0)})});audit('Imported '+rows.length+' products CSV');saveDB();render()};}
  if(tab==='Inventory')$$('#main [data-adj]').forEach(b=>b.onclick=()=>{const[id,d]=b.dataset.adj.split(':');const p=DB.products.find(x=>x.id===id);p.stock=Math.max(0,p.stock+Number(d));audit(`Stock ${d>0?'+':''}${d} ${p.sku} (adjustment)`);saveDB();render()});
  if(tab==='Order Pipeline'||tab==='Orders')$$('#main [data-order]').forEach(b=>b.onclick=()=>orderModal(DB.orders.find(o=>o.id===b.dataset.order)));
  if(tab==='Orders'){$('#exp-orders').onclick=()=>exportCSV('kamakshi-orders.csv',DB.orders);
-  $('#add-order').onclick=()=>{if(!DB.products.length){alert('Add your first piece in Products before creating an order.');return}const no='KH-'+(1000+DB.orders.length+1);DB.orders.unshift({id:'o'+Date.now(),no,date:new Date().toISOString().slice(0,10),customer:'New customer',channel:'Website',product:DB.products[0]?.name||'Kasavu',qty:1,gross:DB.products[0]?.price||0,discount:0,shipping:0,gst_rate:5,weaver_cost:Math.round((DB.products[0]?.price||0)*0.7),fees:0,payment:'UPI',payment_status:'Pending',stage:'New',awb:'',courier:'',state:'Kerala'});audit('Added order '+no);saveDB();render()};}
+  $('#add-order').onclick=()=>{if(!DB.products.length){alert('Add your first piece in Products before creating an order.');return}
+   simpleForm('Add order',codeField('Order number','order')+
+   `<label>Customer<input name="customer" required></label>
+    <label>Piece<select name="product">${DB.products.map(p=>`<option value="${esc(p.name)}" data-price="${p.price}">${esc(p.name)} (${esc(p.sku)})</option>`).join('')}</select></label>
+    <label>Qty<input name="qty" type="number" value="1" min="1" required></label>
+    <label>Channel<select name="channel"><option>Website</option><option>WhatsApp</option><option>Offline</option></select></label>
+    <label>Payment<select name="payment"><option>UPI</option><option>COD</option><option>Card</option><option>Bank transfer</option></select></label>
+    <label>Customer state<input name="state" value="Kerala" required></label>`,d=>{
+    const code=wire.value(); if(!wire.check()){$('#f-code').focus();return}
+    const prod=DB.products.find(p=>p.name===d.product),price=prod?.price||0,qty=Math.max(1,Number(d.qty)||1);
+    bumpCounter(code);
+    DB.orders.unshift({id:'o'+Date.now(),no:code,date:today(),customer:d.customer,channel:d.channel,product:d.product,qty,gross:price*qty,discount:0,shipping:0,gst_rate:5,weaver_cost:Math.round(price*qty*0.7),fees:0,payment:d.payment,payment_status:'Pending',stage:'New',awb:'',courier:'',state:d.state});
+    audit('Added order '+code);saveDB();$('#modal').hidden=true;render()});
+   var wire=wireCode('order');};}
  if(tab==='Sales Ledger')$('#exp-ledger').onclick=()=>exportCSV('kamakshi-sales-ledger.csv',DB.orders.map(o=>({order:o.no,date:o.date,channel:o.channel,...orderMath(o),weaver_cost:o.weaver_cost,fees:o.fees})));
  if(tab==='Accounting'){$('#exp-acc').onclick=()=>exportCSV('kamakshi-ledger.csv',DB.orders);
-  $('#add-expense').onclick=()=>{const head=prompt('Expense head');const amt=Number(prompt('Amount ₹'));if(head&&amt){DB.expenses.unshift({id:'e'+Date.now(),date:new Date().toISOString().slice(0,10),head,amount:amt});audit('Expense '+head+' '+INR(amt));saveDB();render()}};}
- if(tab==='Invoices')$('#gen-inv').onclick=generateInvoice;
+  $('#add-expense').onclick=()=>{simpleForm('Add expense',codeField('Voucher number','expense')+
+   `<label>Expense head<input name="head" required></label><label>Amount ₹<input name="amount" type="number" min="1" required></label>`,d=>{
+   const code=wire.value();if(!wire.check()){$('#f-code').focus();return}bumpCounter(code);
+   DB.expenses.unshift({id:'e'+Date.now(),no:code,date:today(),head:d.head,amount:Number(d.amount)});
+   audit('Expense '+code+' '+d.head+' '+INR(d.amount));saveDB();$('#modal').hidden=true;render()});
+   var wire=wireCode('expense');};}
+ if(tab==='Invoices'){$('#gen-inv').onclick=generateInvoice;
+  let invTouched=false;const invNo=$('#inv-no');
+  invNo.addEventListener('input',()=>{invTouched=true;$('#inv-no-error').hidden=true});
+  $('#inv-type').onchange=e=>{if(!invTouched)invNo.value=nextCode(DOC_KIND[e.target.value]||'invoice')};}
  if(tab==='Reconcile'){$('#exp-settle').onclick=()=>exportCSV('kamakshi-settlements.csv',DB.settlements);
-  $('#add-settle').onclick=()=>{const order=prompt('Order no.');const net=Number(prompt('Net credited ₹'));if(order){DB.settlements.unshift({id:'s'+Date.now(),date:new Date().toISOString().slice(0,10),source:'Manual',order,gross:net,fees:0,gst_on_fees:0,tcs:0,net,status:DB.orders.some(o=>o.no===order)?'Matched':'Unmatched',utr:''});audit('Settlement added '+order);saveDB();render()}};
-  $('#imp-settle').onchange=async e=>{const rows=parseCSV(await e.target.files[0].text());rows.forEach(r=>DB.settlements.unshift({id:'s'+Date.now()+Math.random(),status:'Unmatched',...r}));audit('Imported '+rows.length+' settlements CSV');saveDB();render()};}
+  $('#add-settle').onclick=()=>{simpleForm('Add settlement',codeField('Settlement reference','settlement')+
+   `<label>Order no.<input name="order" required></label><label>Net credited ₹<input name="net" type="number" required></label>
+    <label>Bank UTR (from bank statement)<input name="utr"></label>`,d=>{
+   const code=wire.value();if(!wire.check()){$('#f-code').focus();return}bumpCounter(code);const net=Number(d.net);
+   DB.settlements.unshift({id:'s'+Date.now(),ref:code,date:today(),source:'Manual',order:d.order,gross:net,fees:0,gst_on_fees:0,tcs:0,net,status:DB.orders.some(o=>o.no===d.order)?'Matched':'Unmatched',utr:d.utr||''});
+   audit('Settlement '+code+' added '+d.order);saveDB();$('#modal').hidden=true;render()});
+   var wire=wireCode('settlement');};
+  $('#imp-settle').onchange=async e=>{const rows=parseCSV(await e.target.files[0].text());rows.forEach(r=>{if(!r.ref||codeTaken('settlement',r.ref))r.ref=nextCode('settlement');bumpCounter(r.ref);DB.settlements.unshift({id:'s'+Date.now()+Math.random(),status:'Unmatched',...r})});audit('Imported '+rows.length+' settlements CSV');saveDB();render()};}
+ if(tab==='Collections'){$('#add-payment').onclick=()=>{simpleForm('Record payment',codeField('Receipt number','receipt')+
+   `<label>Order no.<input name="order" required></label><label>Amount ₹<input name="amount" type="number" min="1" required></label>
+    <label>Method<select name="method"><option>UPI</option><option>COD</option><option>Card</option><option>Bank transfer</option></select></label>`,d=>{
+   const code=wire.value();if(!wire.check()){$('#f-code').focus();return}bumpCounter(code);
+   DB.payments.unshift({id:'pay'+Date.now(),ref:code,order:d.order,amount:Number(d.amount),method:d.method,date:today(),status:'Received'});
+   audit('Payment '+code+' '+INR(d.amount)+' for '+d.order);saveDB();$('#modal').hidden=true;render()});
+   var wire=wireCode('receipt');};}
+ if(tab==='Weaver Ledger'){
+  $('#add-weaver').onclick=()=>{simpleForm('Add partner',codeField('Partner code','weaver')+
+   `<label>Name<input name="name" required></label><label>Type<select name="type"><option>Society</option><option>Weaver</option><option>Supplier</option></select></label>
+    <label>Place<input name="place" required></label><label>Terms<input name="terms" value="Consignment · payout T+7" required></label>`,d=>{
+   const code=wire.value();if(!wire.check()){$('#f-code').focus();return}bumpCounter(code);
+   DB.weavers.unshift({id:'w'+Date.now(),code,name:d.name,type:d.type,place:d.place,terms:d.terms,balance_due:0});
+   audit('Added partner '+code+' '+d.name);saveDB();$('#modal').hidden=true;render()});
+   var wire=wireCode('weaver');};
+  $('#add-po').onclick=()=>{simpleForm('Add purchase order',codeField('PO number','po')+
+   `<label>Supplier<input name="supplier" required></label><label>Item<input name="item" required></label>
+    <label>Amount ₹<input name="amount" type="number" min="0" required></label>
+    <label>Status<select name="status"><option>Open</option><option>Partially received</option><option>Received</option><option>Closed</option></select></label>`,d=>{
+   const code=wire.value();if(!wire.check()){$('#f-code').focus();return}bumpCounter(code);
+   DB.purchase_orders.unshift({id:'po'+Date.now(),no:code,supplier:d.supplier,item:d.item,amount:Number(d.amount),status:d.status});
+   audit('Added '+code);saveDB();$('#modal').hidden=true;render()});
+   var wire=wireCode('po');};
+  $('#add-grn').onclick=()=>{simpleForm('Add GRN — goods received',codeField('GRN number','grn')+
+   `<label>Against PO no.<input name="po"></label><label>Supplier<input name="supplier" required></label>
+    <label>Item<input name="item" required></label><label>Qty received<input name="qty" type="number" min="1" required></label>
+    <label>QC<select name="qc"><option>Passed</option><option>Passed with notes</option><option>Rejected</option></select></label>`,d=>{
+   const code=wire.value();if(!wire.check()){$('#f-code').focus();return}bumpCounter(code);
+   DB.grns=DB.grns||[];DB.grns.unshift({id:'g'+Date.now(),no:code,date:today(),po:d.po,supplier:d.supplier,item:d.item,qty:Number(d.qty),qc:d.qc});
+   audit('Added '+code);saveDB();$('#modal').hidden=true;render()});
+   var wire=wireCode('grn');};}
+ if(tab==='GST & Returns'){
+  $('#add-return').onclick=()=>{simpleForm('Add return / RTO',codeField('Return reference','return')+
+   `<label>Type<select name="rtype" id="f-rtype"><option value="return">Customer return (RET)</option><option value="rto">RTO — undelivered (RTO)</option></select></label>
+    <label>Order no.<input name="order" required></label><label>Reason<input name="reason" required></label>
+    <label>QC grade<select name="qc_grade"><option>A — resellable</option><option>B — seconds</option><option>C — damaged</option></select></label>
+    <label>Status<select name="status"><option>Received</option><option>QC pending</option><option>Refunded</option><option>Restocked</option></select></label>`,d=>{
+   const code=wire.value();if(!wire.check()){$('#f-code').focus();return}bumpCounter(code);
+   DB.returns.unshift({id:'r'+Date.now(),ref:code,order:d.order,reason:d.reason,qc_grade:d.qc_grade,status:d.status});
+   audit('Added return '+code);saveDB();$('#modal').hidden=true;render()});
+   var wire=wireCode('return');
+   $('#f-rtype').onchange=e=>wire.refresh(e.target.value);};
+  $('#add-batch').onclick=()=>{simpleForm('Add batch / lot',codeField('Batch code','batch')+
+   `<label>SKU<input name="sku" required></label><label>Supplier / society<input name="supplier" required></label>
+    <label>Qty<input name="qty" type="number" min="1" required></label>`,d=>{
+   const code=wire.value();if(!wire.check()){$('#f-code').focus();return}bumpCounter(code);
+   DB.batches=DB.batches||[];DB.batches.unshift({id:'b'+Date.now(),code,date:today(),sku:d.sku,supplier:d.supplier,qty:Number(d.qty)});
+   audit('Added batch '+code);saveDB();$('#modal').hidden=true;render()});
+   var wire=wireCode('batch');};}
 }
 
 
