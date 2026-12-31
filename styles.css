@@ -41,3 +41,6 @@ footer{padding:1rem;text-align:center;color:var(--muted);font-size:.85rem}
 #modal-close{position:absolute;right:.7rem;top:.7rem;width:2.2rem;height:2.2rem}
 @media(max-width:640px){main{padding:.7rem}th,td{padding:.4rem}}
 @media print{header,nav,footer,.toolbar{display:none}body{background:#fff}}
+
+.crest-img{width:132px;height:132px;border-radius:50%;object-fit:cover;display:block;margin:0 auto 10px;border:2px solid #c9a227;box-shadow:0 6px 24px rgba(74,14,24,.35)}
+.crest-sm-img{width:42px;height:42px;border-radius:50%;object-fit:cover;border:1.5px solid #c9a227}
