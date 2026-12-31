@@ -21,12 +21,15 @@
     <p class="sub">The Palace of Kasavu · Private Admin Portal</p>
     <p id="mode-banner" class="banner"></p>
     <form id="login-form">
+      <label id="name-wrap" hidden>Full name<input id="name" type="text" autocomplete="name" placeholder="Your name"></label>
       <label>Email<input id="email" type="email" autocomplete="username" required placeholder="you@example.com"></label>
-      <label>Password<input id="password" type="password" autocomplete="current-password" required placeholder="••••••••"></label>
+      <label id="password-wrap">Password<input id="password" type="password" autocomplete="current-password" required placeholder="••••••••"></label>
       <label id="totp-wrap" hidden>Email code (6 digits)<input id="totp" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="123456"></label>
       <button class="gold" type="submit" id="login-btn">Sign in securely</button>
+      <button class="ghost" type="button" id="resend-btn" hidden>Resend verification code</button>
       <button class="ghost" type="button" id="demo-btn" hidden>Enter demo — illustrative data only</button>
       <p id="login-msg" role="alert"></p>
+      <p class="small"><a href="#" id="auth-toggle">First time? Create admin account</a></p>
     </form>
     <div id="mfa-enrol" hidden>
       <h3>Second step: email code</h3>

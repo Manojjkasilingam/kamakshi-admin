@@ -359,7 +359,7 @@ async function lock(msg){
  if(!demo){try{await authFetch('/sign-out',{method:'POST',body:'{}'})}catch(e){}}
  user=null;sessionToken='';jwtCache={token:'',exp:0};otpPending=false;
  sessionStorage.removeItem('kamakshi-session');
- $('#app').hidden=true;$('#login').hidden=false;if(msg)$('#login-msg').textContent=msg;
+ $('#app').hidden=true;$('#login').hidden=false;setAuthMode('signin',msg||'');
 }
 $('#lock-btn').onclick=()=>{audit('Signed out / locked');lock('Signed out.')}
 function enterApp(){ $('#login').hidden=true;$('#app').hidden=false;$('#boot').style.display='none';
@@ -367,11 +367,67 @@ function enterApp(){ $('#login').hidden=true;$('#app').hidden=false;$('#boot').s
 function allowlisted(email){
  return !cfg.ADMIN_EMAIL||String(email||'').toLowerCase()===cfg.ADMIN_EMAIL.toLowerCase();
 }
+/* First-admin creation: UI gate is convenience only — the DB admin_allowlist
+   + RLS are the real protection, so a non-admin account gains no data access.
+   Endpoints (Neon Managed Better Auth / Better Auth email-otp plugin):
+   POST /sign-up/email {name,email,password} -> verification code emailed
+   POST /email-otp/verify-email {email,otp}  -> email verified
+   POST /email-otp/send-verification-otp {email,type:'email-verification'} -> resend */
+let authMode='signin'; // 'signin' | 'signup' | 'verify'
+function setAuthMode(mode,msg){
+ authMode=mode;otpPending=false;$('#totp').value='';
+ $('#name-wrap').hidden=mode!=='signup';
+ $('#name').required=mode==='signup';
+ $('#password-wrap').hidden=mode==='verify';
+ $('#password').required=mode!=='verify';
+ $('#password').autocomplete=mode==='signup'?'new-password':'current-password';
+ $('#totp-wrap').hidden=mode!=='verify';
+ $('#resend-btn').hidden=mode!=='verify';
+ $('#mfa-enrol').hidden=true;
+ $('#login-btn').textContent=mode==='signup'?'Create admin account':mode==='verify'?'Verify email':'Sign in securely';
+ $('#auth-toggle').textContent=mode==='signin'?'First time? Create admin account':'Already have the admin account? Sign in';
+ $('#mode-banner').textContent=demo?$('#mode-banner').textContent:
+   mode==='signup'?'Create the first admin account. Only the designated admin email is accepted here; database allowlist + RLS enforce access.':
+   mode==='verify'?'Enter the 6-digit verification code emailed to you.':
+   'Secure sign-in: password + emailed code required.';
+ if(msg!==undefined)$('#login-msg').textContent=msg;
+}
+$('#auth-toggle').onclick=e=>{e.preventDefault();setAuthMode(authMode==='signin'?'signup':'signin','');};
+$('#resend-btn').onclick=async()=>{
+ const email=$('#email').value.trim();if(!email)return;
+ try{await authFetch('/email-otp/send-verification-otp',{method:'POST',body:JSON.stringify({email,type:'email-verification'})});
+  $('#login-msg').textContent='New verification code emailed to '+email+'.';}
+ catch(err){$('#login-msg').textContent='Could not resend code. Wait a minute and try again.';}
+};
 $('#login-form').onsubmit=async e=>{
  e.preventDefault();$('#login-msg').textContent='';
  if(demo){$('#login-msg').textContent='Demo mode: use “Enter demo” below. Add Neon URLs in config.js for real login (see README).';return}
  const email=$('#email').value.trim(),password=$('#password').value,code=$('#totp').value.trim();
+ const btn=$('#login-btn');btn.disabled=true;
  try{
+  if(authMode==='signup'){
+   if(!allowlisted(email)){$('#login-msg').textContent='Only the designated admin email can create the first admin account here. Other accounts have no portal access.';return}
+   const name=$('#name').value.trim();
+   if(!name){$('#login-msg').textContent='Enter your full name.';return}
+   if(password.length<8){$('#login-msg').textContent='Use a password of at least 8 characters.';return}
+   const d=await authFetch('/sign-up/email',{method:'POST',body:JSON.stringify({name,email,password})});
+   if(d?.user?.emailVerified){
+    setAuthMode('signin','Admin account created. Sign in with your password; a code will be emailed as the second step.');
+    $('#email').value=email;return;
+   }
+   setAuthMode('verify','Account created. Enter the 6-digit verification code emailed to '+email+'.');
+   $('#email').value=email;$('#totp').focus();return;
+  }
+  if(authMode==='verify'){
+   if(!code){$('#login-msg').textContent='Enter the 6-digit verification code emailed to you.';return}
+   await authFetch('/email-otp/verify-email',{method:'POST',body:JSON.stringify({email,otp:code})});
+   // Verification may establish a session; end it so entry still requires
+   // the full password + emailed-code sign-in flow.
+   try{await authFetch('/sign-out',{method:'POST',body:'{}'})}catch(e){}
+   user=null;sessionToken='';sessionStorage.removeItem('kamakshi-session');
+   setAuthMode('signin','Email verified. Now sign in with your password; a fresh code will be emailed as the second step.');
+   $('#email').value=email;$('#password').value='';$('#password').focus();return;
+  }
   if(otpPending){
    if(!code){$('#login-msg').textContent='Enter the 6-digit code emailed to you.';return}
    await authFetch('/email-otp/check-verification-otp',{method:'POST',body:JSON.stringify({email,otp:code,type:'sign-in'})});
@@ -390,7 +446,18 @@ $('#login-form').onsubmit=async e=>{
    return;
   }
   audit('Admin sign-in (password only — step-up disabled in config)');enterApp();
- }catch(err){$('#login-msg').textContent=otpPending?'Code invalid or expired. Check email and try again.':'Sign-in failed. Check email/password, trusted domain in Neon, and config URLs.';}
+ }catch(err){
+  if(authMode==='signup')$('#login-msg').textContent='Account creation failed: '+(err.message||'check details and try again')+'. If the account already exists, use Sign in.';
+  else if(authMode==='verify')$('#login-msg').textContent='Verification code invalid or expired. Use Resend verification code and try again.';
+  else if(otpPending)$('#login-msg').textContent='Code invalid or expired. Check email and try again.';
+  else if(/verif/i.test(err.message||'')){
+   // Account exists but email not verified yet (e.g. sign-up was interrupted).
+   try{await authFetch('/email-otp/send-verification-otp',{method:'POST',body:JSON.stringify({email,type:'email-verification'})});}catch(e){}
+   setAuthMode('verify','This email is not verified yet. Enter the 6-digit verification code emailed to '+email+'.');
+   $('#email').value=email;
+  }
+  else $('#login-msg').textContent='Sign-in failed. Check email/password, trusted domain in Neon, and config URLs. First time? Use “Create admin account” below.';
+ }finally{btn.disabled=false;}
 };
 $('#demo-btn').onclick=()=>{audit('Entered demo mode');enterApp();};
 
