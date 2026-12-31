@@ -117,7 +117,9 @@ second factor at the edge). Alternative: GitHub Pages.
 ### 6. First login
 1. Open https://admin.kamakshihandlooms.com (pass Cloudflare Access first if set).
 2. Sign in with email + password → a 6-digit code is emailed to the admin
-   address → enter it → press **Sign in** again.
+   address → enter it → press **Sign in** again. Refreshing afterwards
+   restores the session (30-min idle lock still applies); the code is only
+   asked again after sign-out or idle lock.
 3. Check Security tab shows LIVE, products sync, and Audit Log records sign-in.
 4. Test the lock: sign out, confirm data is not visible; try a wrong code.
 
@@ -149,11 +151,25 @@ trusted-domain allowlist · noindex/nofollow + robots disallow · 30-min idle
 auto-lock · append-only audit log. If a device is lost: change password and
 revoke sessions in Neon Console → Auth, and rotate Cloudflare Access sessions.
 
-Known caveat: Managed Better Auth uses HTTP-only session cookies; browsers
-that block third-party cookies may affect cross-domain (portal domain vs
-`*.neon.tech`) session restore. This portal therefore requires a fresh
-password + email code on every page load and keeps the session token only in
-`sessionStorage`. Verify first login in the owner's actual browser.
+Session persistence: after the password + emailed-code step-up passes, the
+Better Auth session token (and a refresh token, if the server ever issues
+one) is stored in `localStorage` (`kamakshi-session-v2`) with a last-activity
+timestamp, so refresh/reopen restores the dashboard via `GET /get-session`
+(which also refreshes the session server-side) without repeating the code.
+The token is deliberately NOT stored before the code passes, so refreshing
+mid-OTP cannot bypass the step-up. The 30-minute idle auto-lock still
+applies — checked on boot, on activity, and on tab re-focus; idle expiry or
+sign-out wipes the stored session and revokes it server-side (`/sign-out`).
+JWTs (~15 min) are refreshed in the background before expiry via `/token`.
+Security trade-off: `localStorage` is readable by any script running on this
+origin, unlike Managed Better Auth's HTTP-only cookie (which third-party
+cookie blocking makes unreliable cross-domain from the portal domain to
+`*.neon.tech`). This is acceptable here because the portal is one static
+origin with no third-party scripts, the idle lock bounds exposure, and
+allowlist + RLS still gate all data — but it is one more reason to keep
+Cloudflare Access in front and to sign out on shared devices. If a device is
+lost, revoke sessions in Neon Console → Auth; the stored token then fails
+`/get-session` validation on next load and the portal locks itself.
 
 ## Local test
 

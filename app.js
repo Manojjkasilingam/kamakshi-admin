@@ -10,7 +10,7 @@
 const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
 const cfg=window.KAMAKSHI_CONFIG||{};
 const CONFIGURED=!!(cfg.NEON_AUTH_URL&&cfg.NEON_DATA_API_URL);
-let user=null, demo=!CONFIGURED, sessionToken=sessionStorage.getItem('kamakshi-session')||'', jwtCache={token:'',exp:0}, otpPending=false;
+let user=null, demo=!CONFIGURED, sessionToken='', refreshToken='', jwtCache={token:'',exp:0}, otpPending=false, lastActivity=0;
 const num=n=>{const v=Number(n);return Number.isFinite(v)?v:0};
 const INR=n=>'₹'+num(n).toLocaleString('en-IN',{maximumFractionDigits:0});
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -299,15 +299,30 @@ async function authFetch(path,opts={}){
  const headers={'Content-Type':'application/json',...(opts.headers||{})};
  if(sessionToken)headers.Authorization='Bearer '+sessionToken;
  const r=await fetch(AUTH_URL+path,{credentials:'include',...opts,headers});
+ const hdrJwt=r.headers&&r.headers.get?r.headers.get('set-auth-jwt'):null;
+ if(hdrJwt)cacheJwt(hdrJwt);
  const data=await r.json().catch(()=>null);
  if(!r.ok)throw new Error(data?.message||data?.error||('Auth error '+r.status));
  return data;
+}
+let jwtRefreshTimer=null;
+function cacheJwt(token){
+ let exp=Date.now()+10*60000; // Neon JWTs live ~15 min; fallback if unparsable
+ try{const p=JSON.parse(atob(token.split('.')[1].replace(/-/g,'+').replace(/_/g,'/')));
+  if(p.exp)exp=p.exp*1000-30000;}catch(e){}
+ jwtCache={token,exp};
+ // Refresh in the background ~1 min before expiry while signed in, so a
+ // long-lived tab never hits an expired JWT mid-action.
+ clearTimeout(jwtRefreshTimer);
+ if(user&&!demo)jwtRefreshTimer=setTimeout(()=>{jwtCache={token:'',exp:0};getJwt().catch(()=>{});},
+  Math.max(5000,exp-Date.now()-60000));
+ return token;
 }
 async function getJwt(){
  if(jwtCache.token&&Date.now()<jwtCache.exp)return jwtCache.token;
  const d=await authFetch('/token',{method:'GET'});
  if(!d?.token)throw new Error('No JWT issued by Neon Auth');
- jwtCache={token:d.token,exp:Date.now()+10*60000};return d.token;
+ return cacheJwt(d.token);
 }
 async function dataFetch(path,opts={}){
  const jwt=await getJwt();
@@ -351,22 +366,95 @@ async function pushOrderStage(o){
    The emailed code gates this UI and no data/JWT is fetched before it passes,
    but a stolen password could call the Data API directly. Enforce true MFA
    with Cloudflare Access in front of admin.kamakshihandlooms.com (README). */
-let idleTimer,loginMsgTimer;
+let idleTimer,loginMsgTimer,sessionRefreshTimer=null,lastActivityWrite=0;
+const SESSION_KEY='kamakshi-session-v2';
+const idleMs=()=>(cfg.SESSION_IDLE_MINUTES||30)*60000;
+/* Session persistence: the Better Auth session token (+ refresh token if the
+   server ever issues one) is kept in localStorage ONLY after the emailed-code
+   step-up passes, so a refresh restores the portal without re-login but a
+   refresh mid-OTP cannot bypass the code. The 30-min idle lock still applies:
+   lastActivity is stored with the session and checked on boot, on activity,
+   and on tab re-focus. Sign-out/idle-lock wipes storage and revokes server-side.
+   Trade-off (README): localStorage is readable by any script on this origin,
+   unlike an HTTP-only cookie — acceptable here because the portal is a single
+   static origin with no third-party scripts, and RLS+allowlist still gate data. */
+function persistSession(){
+ if(demo||!sessionToken)return;
+ try{localStorage.setItem(SESSION_KEY,JSON.stringify(
+  {token:sessionToken,refreshToken:refreshToken||undefined,
+   email:user?.email||'',lastActivity:lastActivity||Date.now()}));}catch(e){}
+}
+function clearStoredSession(){
+ try{localStorage.removeItem(SESSION_KEY);}catch(e){}
+ try{sessionStorage.removeItem('kamakshi-session');}catch(e){} // legacy key
+}
+function readStoredSession(){
+ try{const s=JSON.parse(localStorage.getItem(SESSION_KEY));
+  return s&&s.token?s:null;}catch(e){return null}
+}
+function touchActivity(){
+ lastActivity=Date.now();
+ if(lastActivity-lastActivityWrite>15000){lastActivityWrite=lastActivity;persistSession();}
+}
 function clearAuthFields(){
  ['#name','#email','#password','#totp'].forEach(sel=>{const el=$(sel);if(el)el.value='';});
  if(document.activeElement&&document.activeElement.blur)document.activeElement.blur();
 }
-function armIdle(){clearTimeout(idleTimer);idleTimer=setTimeout(()=>lock('Locked after idle timeout.'),(cfg.SESSION_IDLE_MINUTES||30)*60000)}
-['click','keydown','touchstart'].forEach(ev=>addEventListener(ev,()=>{if(user||demo&&!$('#app').hidden)armIdle()},{passive:true}));
+function armIdle(){
+ clearTimeout(idleTimer);
+ if(!lastActivity)lastActivity=Date.now();
+ const remaining=idleMs()-(Date.now()-lastActivity);
+ idleTimer=setTimeout(()=>{
+  if(Date.now()-lastActivity>=idleMs())lock('Locked after idle timeout.');
+  else armIdle(); // activity happened in another tab / timer fired early
+ },Math.max(1000,remaining));
+}
+['click','keydown','touchstart'].forEach(ev=>addEventListener(ev,()=>{
+ if($('#app').hidden)return;
+ if(user&&lastActivity&&Date.now()-lastActivity>=idleMs()){lock('Locked after idle timeout.');return}
+ touchActivity();armIdle();
+},{passive:true}));
+addEventListener('visibilitychange',()=>{
+ if(document.hidden||$('#app').hidden||!user)return;
+ if(lastActivity&&Date.now()-lastActivity>=idleMs())lock('Locked after idle timeout.');
+ else armIdle();
+});
+/* Re-validate (and server-side refresh) the session every 10 min while open:
+   GET /get-session returns {session:{token,expiresAt},user} and extends the
+   session when Better Auth's updateAge is reached. Failure = session revoked
+   or expired server-side, so lock rather than show stale data. */
+function armSessionRefresh(){
+ clearTimeout(sessionRefreshTimer);
+ if(demo||!user)return;
+ sessionRefreshTimer=setTimeout(async()=>{
+  try{await validateSession();armSessionRefresh();}
+  catch(e){lock('Session expired. Sign in again.');}
+ },10*60000);
+}
+async function validateSession(){
+ const d=await authFetch('/get-session',{method:'GET'});
+ const sess=d?.session,usr=d?.user;
+ if(!sess||!usr)throw new Error('No active session');
+ if(sess.expiresAt&&new Date(sess.expiresAt).getTime()<=Date.now())
+  throw new Error('Session expired');
+ if(!allowlisted(usr.email))throw new Error('Not on admin allowlist');
+ user=usr;
+ if(sess.token)sessionToken=sess.token; // adopt rotated/refreshed token
+ persistSession();
+ return d;
+}
 async function lock(msg){
  if(!demo){try{await authFetch('/sign-out',{method:'POST',body:'{}'})}catch(e){}}
- user=null;sessionToken='';jwtCache={token:'',exp:0};otpPending=false;
- sessionStorage.removeItem('kamakshi-session');
+ user=null;sessionToken='';refreshToken='';jwtCache={token:'',exp:0};otpPending=false;lastActivity=0;
+ clearTimeout(idleTimer);clearTimeout(sessionRefreshTimer);clearTimeout(jwtRefreshTimer);
+ clearStoredSession();
  $('#app').hidden=true;$('#login').hidden=false;setAuthMode('signin',msg||'');clearAuthFields();
 }
 $('#lock-btn').onclick=()=>{audit('Signed out / locked');lock('')}
 function enterApp(){ clearAuthFields();$('#login').hidden=true;$('#app').hidden=false;$('#boot').style.display='none';
- $('#who').textContent=demo?'Demo mode (empty)':(user?.email||'');render();armIdle();syncFromNeon(); }
+ $('#who').textContent=demo?'Demo mode (empty)':(user?.email||'');
+ touchActivity();persistSession(); // persistSession no-ops in demo
+ render();armIdle();armSessionRefresh();syncFromNeon(); }
 function allowlisted(email){
  return !cfg.ADMIN_EMAIL||String(email||'').toLowerCase()===cfg.ADMIN_EMAIL.toLowerCase();
 }
@@ -434,7 +522,7 @@ $('#login-form').onsubmit=async e=>{
    // Verification may establish a session; end it so entry still requires
    // the full password + emailed-code sign-in flow.
    try{await authFetch('/sign-out',{method:'POST',body:'{}'})}catch(e){}
-   user=null;sessionToken='';sessionStorage.removeItem('kamakshi-session');
+   user=null;sessionToken='';refreshToken='';clearStoredSession();
    setAuthMode('signin','Email verified. Now sign in with your password; a fresh code will be emailed as the second step.');
    $('#email').value=email;$('#password').value='';$('#password').focus();return;
   }
@@ -447,7 +535,9 @@ $('#login-form').onsubmit=async e=>{
   if(!allowlisted(email)){$('#login-msg').textContent='This account is not on the admin allowlist.';return}
   const d=await authFetch('/sign-in/email',{method:'POST',body:JSON.stringify({email,password})});
   user=d?.user||{email};
-  if(d?.token){sessionToken=d.token;sessionStorage.setItem('kamakshi-session',sessionToken);}
+  // Memory only until the emailed code passes — enterApp() persists it.
+  if(d?.token)sessionToken=d.token;
+  refreshToken=d?.refreshToken||d?.refresh_token||d?.session?.refreshToken||'';
   if(!allowlisted(user.email)){await lock('This account is not on the admin allowlist.');return}
   if(cfg.REQUIRE_EMAIL_OTP_STEPUP!==false){
    await authFetch('/email-otp/send-verification-otp',{method:'POST',body:JSON.stringify({email,type:'sign-in'})});
@@ -479,7 +569,21 @@ $('#demo-btn').onclick=()=>{audit('Entered demo mode');enterApp();};
    $('#mode-banner').hidden=false;$('#demo-btn').hidden=false;}
  else{
    setAuthMode('signin','');clearAuthFields();
-   // No silent auto-entry: every fresh page load repeats password + email code.
+   // Restore a persisted session (stored only after OTP step-up passed) so
+   // refresh/reopen within the idle window goes straight to the dashboard.
+   // Idle-expired or server-invalid sessions fall back to full sign-in.
+   const stored=readStoredSession();
+   if(stored){
+    if(!stored.lastActivity||Date.now()-stored.lastActivity>=idleMs()){
+     sessionToken=stored.token; // so lock() can revoke it server-side
+     await lock('Locked after idle timeout.');
+    }else{
+     sessionToken=stored.token;refreshToken=stored.refreshToken||'';
+     lastActivity=stored.lastActivity;
+     try{await validateSession();audit('Session restored on refresh');enterApp();}
+     catch(e){await lock('');}
+    }
+   }
  }
  // Defeat browser autofill / bfcache restore repopulating credentials.
  setTimeout(()=>{if(!$('#login').hidden&&authMode==='signin'&&!otpPending)clearAuthFields();},300);
