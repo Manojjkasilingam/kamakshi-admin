@@ -64,9 +64,11 @@ function download(name,text,type='text/csv'){const a=document.createElement('a')
 function toCSV(rows){if(!rows.length)return'';const k=Object.keys(rows[0]);return[k.join(','),...rows.map(r=>k.map(x=>`"${String(r[x]??'').replace(/"/g,'""')}"`).join(','))].join('\n')}
 function exportCSV(name,rows){download(name,toCSV(rows));audit('Exported '+name)}
 function parseCSV(text){const[head,...lines]=text.trim().split(/\r?\n/);const k=head.split(',').map(s=>s.trim().replace(/^"|"$/g,''));return lines.filter(Boolean).map(l=>{const v=l.match(/("([^"]|"")*"|[^,]*)/g).filter((_,i)=>i%2===0).map(s=>s.replace(/^"|"$/g,'').replace(/""/g,'"'));return Object.fromEntries(k.map((key,i)=>[key,v[i]??'']))})}
-function modal(html){$('#modal-body').innerHTML=html;$('#modal').hidden=false}
-$('#modal-close').onclick=()=>$('#modal').hidden=true;
-$('#modal').addEventListener('click',e=>{if(e.target.id==='modal')$('#modal').hidden=true});
+function modal(html){if(!String(html||'').trim()){$('#modal').hidden=true;return}$('#modal-body').innerHTML=html;$('#modal').hidden=false}
+function closeModal(){$('#modal').hidden=true;$('#modal-body').innerHTML=''}
+$('#modal-close').onclick=closeModal;
+$('#modal').addEventListener('click',e=>{if(e.target.id==='modal')closeModal()});
+addEventListener('keydown',e=>{if(e.key==='Escape'&&!$('#modal').hidden)closeModal()});
 
 /* ---------- modules ---------- */
 const TABS=['Dashboard','Products','Inventory','Order Pipeline','Orders','Sales Ledger','Sales Report','Collections','Accounting','Invoices','Reconcile','Weaver Ledger','GST & Returns','Audit Log','Security'];
@@ -382,6 +384,7 @@ function setAuthMode(mode,msg){
  $('#password').required=mode!=='verify';
  $('#password').autocomplete=mode==='signup'?'new-password':'current-password';
  $('#totp-wrap').hidden=mode!=='verify';
+ $('#email').readOnly=mode==='verify';
  $('#resend-btn').hidden=mode!=='verify';
  $('#mfa-enrol').hidden=true;
  $('#login-btn').textContent=mode==='signup'?'Create admin account':mode==='verify'?'Verify email':'Sign in securely';
@@ -390,6 +393,7 @@ function setAuthMode(mode,msg){
    mode==='signup'?'Create the first admin account. Only the designated admin email is accepted here; database allowlist + RLS enforce access.':
    mode==='verify'?'Enter the 6-digit verification code emailed to you.':
    'Secure sign-in: password + emailed code required.';
+ $('#mode-banner').hidden=!$('#mode-banner').textContent.trim();
  if(msg!==undefined)$('#login-msg').textContent=msg;
 }
 $('#auth-toggle').onclick=e=>{e.preventDefault();setAuthMode(authMode==='signin'?'signup':'signin','');};
@@ -465,9 +469,9 @@ $('#demo-btn').onclick=()=>{audit('Entered demo mode');enterApp();};
 (async()=>{
  $('#boot').style.display='none';$('#login').hidden=false;
  if(demo){$('#mode-banner').innerHTML='<b>Demo mode</b> — Neon not connected yet. Illustrative data only. See README to go live securely.';
-   $('#demo-btn').hidden=false;}
+   $('#mode-banner').hidden=false;$('#demo-btn').hidden=false;}
  else{
-   $('#mode-banner').textContent='Secure sign-in: password + emailed code required.';
+   setAuthMode('signin','');
    // No silent auto-entry: every fresh page load repeats password + email code.
  }
 })();
