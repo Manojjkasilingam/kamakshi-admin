@@ -1627,7 +1627,24 @@ function touchActivity(){
  lastActivity=Date.now();
  if(lastActivity-lastActivityWrite>15000){lastActivityWrite=lastActivity;persistSession();}
 }
+function setPasswordVisibility(button,show){
+ const input=document.getElementById(button.dataset.target||'');
+ if(!input)return;
+ input.type=show?'text':'password';
+ button.setAttribute('aria-pressed',String(show));
+ button.setAttribute('aria-label',show?'Hide password':'Show password');
+ button.title=show?'Hide password':'Show password';
+}
+function resetPasswordVisibility(){
+ document.querySelectorAll('[data-password-toggle]').forEach(button=>setPasswordVisibility(button,false));
+}
+document.querySelectorAll('[data-password-toggle]').forEach(button=>{
+ button.addEventListener('click',()=>{
+  setPasswordVisibility(button,button.getAttribute('aria-pressed')!=='true');
+ });
+});
 function clearAuthFields(){
+ resetPasswordVisibility();
  ['#name','#email','#password','#totp'].forEach(sel=>{const el=$(sel);if(el)el.value='';});
  if(document.activeElement&&document.activeElement.blur)document.activeElement.blur();
 }
@@ -1721,7 +1738,7 @@ function allowlisted(email){
    POST /email-otp/send-verification-otp {email,type:'email-verification'} -> resend */
 let authMode='signin'; // 'signin' | 'signup' | 'verify'
 function setAuthMode(mode,msg){
- authMode=mode;otpPending=false;$('#totp').value='';
+ authMode=mode;otpPending=false;$('#totp').value='';resetPasswordVisibility();
  $('#name-wrap').hidden=mode!=='signup';
  $('#name').required=mode==='signup';
  $('#password-wrap').hidden=mode==='verify';
