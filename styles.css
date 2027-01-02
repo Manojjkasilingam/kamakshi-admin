@@ -51,7 +51,7 @@ footer{padding:1rem;text-align:center;color:var(--muted);font-size:.85rem}
 .crest-img{width:132px;height:132px;border-radius:50%;object-fit:cover;display:block;margin:0 auto 10px;border:2px solid #c9a227;box-shadow:0 6px 24px rgba(74,14,24,.35)}
 .crest-sm-img{width:42px;height:42px;border-radius:50%;object-fit:cover;border:1.5px solid #c9a227}
 
-.crest-img{width:130px;height:auto;border-radius:18px;object-fit:contain;border:none;box-shadow:none;mix-blend-mode:multiply}
+.crest-img{width:130px;height:auto;border-radius:18px;object-fit:contain;border:none;box-shadow:none;mix-blend-mode:normal}
 .crest-sm-img{border-radius:8px;object-fit:cover;object-position:top}
 
 .hint{display:block;font-weight:400;color:#7a6a55;font-size:.8rem;line-height:1.45;margin-top:4px}
